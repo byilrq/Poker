@@ -1,0 +1,23 @@
+[Unit]
+Description=闲 Poker
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=xian-poker
+StateDirectoryMode=0700
+WorkingDirectory=/opt/xian-poker
+EnvironmentFile=/opt/xian-poker/.env
+Environment=HOST=127.0.0.1 PORT=8788 ARENA_DATA=/var/lib/xian-poker COOKIE_PATH=/poker/
+ExecStart=/usr/bin/node /opt/xian-poker/server.mjs
+Restart=on-failure
+RestartSec=2
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+

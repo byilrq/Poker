@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0c1412"><title>闲 Poker</title><link rel="stylesheet" href="./style.css"><script type="module" src="./app.js"></script></head>
+<body><main>
+<header><h1>闲 <i>Poker</i></h1><nav aria-label="牌桌菜单">
+  <button id="switchTable" type="button">私人</button>
+  <button id="pauseTable" type="button" role="switch" aria-label="牌局运行" aria-checked="true" title="落座后可暂停牌局" disabled><span aria-hidden="true"></span></button>
+  <button id="history" aria-label="本手记录" title="本手记录" aria-haspopup="dialog"><span class="nav-icon icon-history" aria-hidden="true"></span></button>
+  <button id="stats" aria-label="资金曲线" title="资金曲线"><span class="nav-icon icon-chart" aria-hidden="true"><i></i><i></i><i></i></span></button>
+  <button id="settings" aria-label="设置" title="设置" hidden><span class="nav-icon icon-settings" aria-hidden="true">⚙</span></button>
+</nav></header>
+<section class="tablePage" id="home">
+<div class="felt">
+  <div id="seats"></div>
+  <div class="middle">
+    <div class="table-meta"><span id="lobbyLabel" hidden>大厅</span><span id="hand"></span><span id="blinds"><span class="pot-chip" aria-hidden="true"></span><span id="limits"></span></span></div>
+    <div class="pot" role="group" aria-label="底池 0"><span class="pot-chip" aria-hidden="true"></span><span>底池</span><b id="pot" aria-hidden="true">0</b><span id="potMotion" aria-hidden="true"></span></div>
+    <div class="board" id="board" data-combo="board" aria-label="公共牌"></div>
+    <div class="street-row"><small id="street"></small><span id="liveReason"></span></div>
+  </div>
+  <div id="heroSpot" hidden><div id="heroSeat"></div><div class="hero-pocket-area"><div id="pocket" class="cards" data-combo="hole" aria-label="我的底牌"></div><button id="equity" aria-haspopup="dialog" hidden>胜率</button></div></div>
+  <small id="turnClock" class="table-clock" role="timer" aria-label="行动倒计时（秒）" hidden></small>
+  <small id="nextHandClock" class="table-clock" role="timer" aria-label="下一手倒计时（秒）" hidden></small>
+  <div id="payout" aria-hidden="true"></div>
+  <button type="button" id="leaveSeat" hidden>下桌</button>
+</div>
+<section class="console">
+  <div class="pot-choices" id="livePots" aria-label="本手底池"></div>
+  <div id="sizing" hidden><label for="slider">加注至 <output id="amount"></output></label><div class="range-row"><button id="less" aria-label="减少一档">−</button><input id="slider" type="range" min="0" step="1" aria-label="加注档位"><button id="more" aria-label="增加一档">＋</button></div></div>
+  <strong role="status" id="status"></strong>
+  <div id="actions"></div>
+</section>
+</section>
+<dialog id="seatCheckDialog" aria-labelledby="seatCheckTitle"><div class="title"><h2 id="seatCheckTitle">还继续玩吗？</h2></div><p>你已连续 10 手超时弃牌。<b id="seatCheckTime" role="timer">30</b> 秒内未确认将自动下桌。</p><div class="dialog-actions"><button id="keepSeat" type="button" class="primary" autofocus>是，继续玩</button><button id="giveUpSeat" type="button" class="danger">否，下桌</button></div></dialog>
+<dialog id="historyDialog" aria-labelledby="historyTitle"><div class="title"><h2 id="historyTitle">本手记录</h2><button id="closeHistory" autofocus>关闭</button></div><div class="history-jump"><button id="jumpCurrent" type="button">本手</button><button id="jumpPast" type="button">前 100 手</button></div><div id="log"><section id="logCurrent"></section><section id="logPast" aria-label="前 100 手"></section></div><div class="dialog-actions"><button id="replayCurrent" hidden>回放本手</button><button id="openLibrary">历史牌谱</button></div></dialog>
+<dialog id="equityDialog" aria-labelledby="equityTitle"><div class="title"><h2 id="equityTitle">摊牌胜率</h2><button id="closeEquity">关闭</button></div><div id="odds" class="odds"></div><p class="muted" id="oddsNote"></p></dialog>
+<dialog id="libraryDialog" aria-labelledby="libraryTitle"><div class="title"><h2 id="libraryTitle">历史牌谱</h2><button id="closeLibrary">关闭</button></div><label class="filter"><input id="onlyMarked" type="checkbox">仅看已标记</label><ol id="library"></ol><div class="dialog-actions"><button id="moreHands" hidden>更早的手牌</button></div></dialog>
+<dialog id="replayDialog" aria-labelledby="replayTitle"><div class="title"><h2 id="replayTitle">回放</h2><button id="closeReplay">关闭</button></div><div id="replayView"><div id="replayStage"></div><div class="board" id="replayBoard" data-combo="board" aria-label="回放公共牌"></div><div id="replayPlayers"></div><p id="replayMove"></p><div class="pot-choices" id="replayPots"></div><p id="replayReason"></p></div><div class="replay-nav"><button id="previousStep">上一步</button><output id="replayProgress"></output><button id="nextStep">下一步</button></div><div class="dialog-actions"><button id="replayMark" aria-pressed="false">标记这手</button><button id="replayList">历史牌谱</button></div></dialog>
+<section id="preferences" hidden><div class="title"><h2>设置</h2><button class="back">返回牌桌</button></div>
+<fieldset id="roomManagement"><legend>私人桌管理</legend><div class="room-heading"><b id="roomCount">私人桌 #6</b><button type="button" id="reloadRooms">刷新</button></div><small>输入 PIN 即可进入同一张私人桌。</small><div id="roomList"></div></fieldset>
+<fieldset><legend>大厅玩家数据与状态</legend><div class="room-heading"><button id="reloadLobbyPlayers" type="button">刷新</button></div><div id="lobbyPlayerAdmin"></div></fieldset>
+<fieldset><legend>大厅机器人资金</legend><button id="resetLobbyRobots" type="button" class="danger">重置大厅全部机器人</button><small id="lobbyRobotResetStatus" role="status"></small></fieldset>
+<form id="lobbyRules"><fieldset><legend>大厅规则</legend><label>玩家出牌时限（秒）<input id="lobbyTurnSeconds" type="number" min="1" max="600" step="1" value="20" required></label><label>机器人动作间隔（有人时，秒）<input id="lobbyBotDelay" type="number" min="0" max="60" step="any" value="2" required></label><button id="saveLobbyRules" type="submit">保存大厅规则</button><small id="lobbyRuleStatus" role="status"></small></fieldset></form>
+<form id="form"><fieldset><legend>私人桌设置</legend>
+<label>模式<select id="watch"><option value="no">我与机器人</option><option value="yes">机器人自动对局</option></select></label>
+<label>私人桌人数<select id="count"><option value="2">2 人桌</option><option value="3">3 人桌</option><option value="4">4 人桌</option><option value="5">5 人桌</option><option value="6">6 人桌</option></select></label>
+<div class="twocol"><label>小盲<input id="sb" type="number" min="1" max="10000" required></label><label>大盲<input id="bb" type="number" min="2" max="100000" required></label></div>
+<label>统一买入<input id="depth" type="hidden" value="100"><input value="2,000 筹码（固定）" readonly></label><small id="buyPreview"></small>
+</fieldset>
+<fieldset><legend>机器人出场顺序</legend><div id="lineup"></div><small>从上往下入座。自动对局由机器人坐满私人桌。公共桌始终固定 6 个座位，不受这里影响。</small></fieldset>
+<fieldset><legend>私人桌资金</legend><div id="funds"></div><button type="button" id="resetAll">重置私人桌全部资金</button></fieldset>
+<fieldset><legend>机器人策略</legend>
+<small>本地规则策略使用加权范围＋混合策略。</small>
+<div id="botStyles"></div><small>两桌从下一手起采用设置。Deep CFR 用于六人桌，其他人数按均衡牌风出牌。猫头鹰启用云模型时优先使用云模型。</small>
+<label class="setting-toggle"><input id="adaptive" type="checkbox" aria-describedby="memoryStatus">两桌本地规则策略使用对手记忆</label><small id="memoryStatus"></small>
+<label>🦉 鸮的出牌方式<select id="provider"><option value="local">本地策略</option><option value="cloudflare">Cloudflare Workers AI</option><option value="openai">OpenAI</option></select></label>
+<div id="aiOpts">
+<div id="cfCredentials" hidden>
+  <label>Cloudflare Account ID<input id="cfAccount" type="text" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+  <label>Workers AI API Token<input id="cfToken" type="password" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+  <div class="credential-actions"><button id="saveCloudflare" type="button">保存并测试</button><button id="clearCloudflare" type="button" hidden>移除凭据</button></div>
+  <small id="credentialStatus" role="status"></small>
+</div>
+<label>模型名<input id="model" maxlength="160" autocomplete="off" list="cloudModelOptions"><datalist id="cloudModelOptions"><option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B · 推荐</option><option value="@cf/openai/gpt-oss-20b">GPT-OSS 20B · 备选</option></datalist></label>
+<div class="twocol"><label>超时（秒）<input id="timeout" type="number" min="1" max="20"></label><label>每手最多调用<input id="cloudPerHand" type="number" min="1" max="8"></label></div>
+<button id="testModel" type="button">测试连接</button><small id="connection"></small><small id="modelStats"></small><small id="probeStatus" role="status"></small><button id="useDefaultCloudflare" type="button" hidden>改用 Llama 3.3 并测试</button></div></fieldset>
+<button class="primary wide" type="submit">保存设置</button><small>牌桌设置从下一手生效。保存时，自动对局将在本手结束后暂停。</small>
+</form>
+
+</section>
+<dialog id="privatePinDialog" aria-labelledby="privatePinTitle"><div class="title"><h2 id="privatePinTitle">进入私人桌</h2><button id="cancelPrivatePin" type="button">取消</button></div><p class="muted">所有通过 PIN 的设备进入同一张私人桌。</p><label>PIN 码<input id="privatePin" type="password" inputmode="numeric" autocomplete="off" maxlength="32" required></label><div class="dialog-actions"><button id="confirmPrivatePin" type="button" class="primary">确认进入</button></div></dialog>
+<dialog id="joinDialog" aria-labelledby="joinTitle"><div class="title"><h2 id="joinTitle">加入公共桌</h2><button id="cancelJoin" type="button">取消</button></div><label>昵称（最多 12 个字符）<input id="joinNickname" type="text" maxlength="24" autocomplete="off" placeholder="玩家"></label><small id="joinTag"></small><p class="muted">下一手自动入座，初始筹码 2,000。</p><div class="dialog-actions"><button id="confirmJoin" type="button" class="primary">确认落座</button></div></dialog>
+<dialog id="nicknameChartDialog" aria-labelledby="nicknameChartTitle"><form id="nicknameChartForm"><div class="title"><h2 id="nicknameChartTitle">查看我的资金曲线</h2><button id="cancelNicknameChart" type="button">取消</button></div><label>昵称<input id="nicknameChart" type="text" maxlength="24" autocomplete="off" required></label><div class="dialog-actions"><button type="submit" class="primary">查看</button></div></form></dialog>
+<dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><div class="title"><h2 id="deleteRoomTitle">删除私人桌</h2><button id="cancelRoomDelete" type="button">取消</button></div><p id="deleteRoomMessage"></p><label>管理员 PIN<input id="deleteRoomPin" type="password" inputmode="numeric" maxlength="32" autocomplete="off"></label><p class="muted">此操作不可撤销，私人桌的牌谱、战绩、会话及 AI 凭据都会删除；共享机器人总资金和公共桌保留。</p><p id="deleteRoomError" role="alert"></p><div class="dialog-actions"><button id="confirmRoomDelete" type="button" class="danger">确认删除</button></div></dialog>
+<dialog id="resetDialog" aria-labelledby="resetTitle"><div class="title"><h2 id="resetTitle">重置资金</h2><button id="cancelReset" type="button" autofocus>取消</button></div><p id="resetMessage"></p><div class="dialog-actions"><button id="confirmReset" type="button" class="danger">确认重置</button></div></dialog>
+<dialog id="lobbyRobotResetDialog" aria-labelledby="lobbyRobotResetTitle"><div class="title"><h2 id="lobbyRobotResetTitle">重置大厅机器人</h2><button id="cancelLobbyRobotReset" type="button" autofocus>取消</button></div><p id="lobbyRobotResetMessage"></p><div class="dialog-actions"><button id="confirmLobbyRobotReset" type="button" class="danger">确认重置</button></div></dialog>
+<dialog id="playerDeleteDialog" aria-labelledby="playerDeleteTitle"><div class="title"><h2 id="playerDeleteTitle">删除真人玩家</h2><button id="cancelPlayerDelete" type="button" autofocus>取消</button></div><p id="playerDeleteMessage"></p><div class="dialog-actions"><button id="confirmPlayerDelete" type="button" class="danger">永久删除</button></div></dialog>
+<section id="profile" hidden><div class="title"><h2 id="who"></h2><button id="profileBack" type="button">返回牌桌</button></div><div id="metrics"></div><div class="chart"><h3>资金曲线</h3><div id="chartType"><button data-type="profit">净收益</button><button data-type="balance">总资金</button></div><label id="chartPeriodPicker" hidden>买入批次<select id="chartPeriod"></select></label><canvas id="chart" width="640" height="240" aria-label="玩家资金曲线"></canvas><small id="chartCaption"></small></div><nav id="robotProfiles" aria-label="机器人资金曲线" hidden></nav><button id="profileLibrary" class="wide">查看牌谱</button></section>
+<p id="error" role="alert" hidden></p></main></body></html>

@@ -1,0 +1,6 @@
+[Unit]
+Description=Backup private poker tables
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/xian-poker/deploy/backup.sh
+

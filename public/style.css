@@ -312,6 +312,31 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
 #heroSeat .seat.active { border-color: var(--gold); outline: 3px solid var(--gold); }
 .seat.leaving, #heroSeat .seat.leaving { outline: 1px solid #b56a65; outline-offset: 2px; }
 #heroSeat .dealer { left: auto; right: -7px; transform: translateX(50%); }
+.crown-anchor { position: relative; display: inline-flex; min-width: 0; }
+.seat-crown {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 1px);
+  left: 50%;
+  width: 20px;
+  height: 13px;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 1px 2px #130e06);
+}
+.seat-crown::before {
+  content: '';
+  display: block;
+  height: 100%;
+  background: linear-gradient(#fff1ac 15%, #efbd55 65%, #c3862b 80%, #ffe393 81%);
+  clip-path: polygon(0 16%, 26% 42%, 50% 0, 74% 42%, 100% 16%, 84% 100%, 16% 100%);
+}
+.seat:has(.seat-crown) .dealer {
+  top: -8px;
+  bottom: auto;
+  left: auto;
+  right: 2px;
+  transform: none;
+}
 #heroSpot:has(.folded) #pocket { opacity: .68; filter: saturate(.2); }
 .cards, .board { display: flex; justify-content: center; gap: 4px; }
 .card {

@@ -18,6 +18,7 @@ let state,page='home',busy=false,reading=false,draft,profile,axis='profit',viewE
 const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
 let potValue=0,potTarget=0,potFrame,shownHand,showingResult=false
+let lobbyRanking=null,lobbyPayout=null
 let equityWorker,equityKey,equityResult,equityUnavailable=false
 let livePot=0,replay,libraryPlayer=null,libraryBefore=null,libraryRequest=0,libraryFromReplay=false
 let cloudStatus=null,modelStatusRequest=0,credentialBusy=false,probeBusy=false
@@ -257,14 +258,16 @@ function countPot(target,{from=potValue,delay=0}={}) {
   potFrame=requestAnimationFrame(step)
 }
 function flyPayouts(awards) {
-  if(reducedMotion.matches)return
+  if(reducedMotion.matches||!awards.size)return []
   const layer=$('payout'), bounds=layer.getBoundingClientRect()
   const center=box=>({x:box.left+box.width/2-bounds.left,y:box.top+box.height/2-bounds.top})
   const start=center($('pot').parentElement.getBoundingClientRect())
-  for(const [seat,amount] of awards) {
+  const targets=[...awards].flatMap(([seat,amount])=>{
     const winner=$('home').querySelector('.seat[data-game-seat="'+seat+'"]')
-    if(!winner)continue
-    const goal=center(winner.getBoundingClientRect())
+    return winner?[{amount,goal:center(winner.getBoundingClientRect())}]:[]
+  })
+  const flights=[]
+  for(const {amount,goal} of targets) {
     const chips=Math.min(5,Math.max(2,Math.ceil(Math.log10(amount+1))))
     for(let i=0;i<chips;i++){
       const chip=el('i',null,'pot-chip flying')
@@ -279,17 +282,29 @@ function flyPayouts(awards) {
         {transform:at(goal.x,goal.y,.58),opacity:0},
       ],{duration:590,delay:65+i*62,easing:'ease-out'})
       flight.onfinish=()=>chip.remove()
+      flights.push(flight)
     }
   }
+  return flights
 }
 function activeIds(c){return c.watch?c.lineup.slice(0,c.seats):['hero',...c.lineup.slice(0,c.seats-1)]}
-function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=id==='hero',onClick=()=>openProfile(id)) {
+function labelSeat(seat,profile,leader){
+  const anchor=seat.querySelector('.crown-anchor')
+  const crowned=Boolean(anchor&&leader),marker=anchor?.querySelector('.seat-crown')
+  if(crowned&&!marker){
+    const crown=el('span',null,'seat-crown')
+    crown.setAttribute('aria-hidden','true')
+    crown.title='机器人总资金第一'
+    anchor.append(crown)
+  }else if(!crowned)marker?.remove()
+  seat.setAttribute('aria-label',profile.name+(crowned?'，机器人总资金第一':'')+
+    (seat.querySelector('.dealer')?'，庄家':'')+(seat.classList.contains('active')?'，当前行动':''))
+}
+function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=id==='hero',onClick=()=>openProfile(id),leader=state.bankrollLeader) {
   const n=button('',onClick,'seat table-'+visualCount+' p'+pos)
   n.dataset.gameSeat=i
   const p=state.profiles[id]
   const dealer=g?.button===i
-  const turn=g?.turn===i
-  n.setAttribute('aria-label',p.name+(dealer?'，庄家':'')+(turn?'，当前行动':''))
   if(!onClick)n.setAttribute('aria-disabled','true')
   if(g?.turn===i)n.classList.add('active')
   if(g?.fold[i])n.classList.add('folded')
@@ -298,8 +313,12 @@ function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=
     if(celebrate)n.classList.add('celebrating')
   }
   const head=el('span',!p.tag&&own?'我':null,'head')
-  if(p.tag)head.append(el('span',p.name,'nickname'))
-  else if(!own)head.append(profileAvatar(p,'seat-avatar'))
+  const identity=p.tag?el('span',p.name,'nickname'):own?null:profileAvatar(p,'seat-avatar')
+  if(isPublic()&&!p.tag&&!own){
+    const anchor=el('span',null,'crown-anchor')
+    anchor.append(identity)
+    head.append(anchor)
+  }else if(identity)head.append(identity)
   if(id==='owl'&&!isPublic()&&state.owlAI)head.append(el('small','AI','ai-badge'))
   const chips=g?g.stacks[i]:2000
   head.append(el('span',fmt(chips),'stack'))
@@ -321,6 +340,7 @@ function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=
     if(g.bets[i]&&!g.result)n.append(el('span',fmt(g.bets[i]),'bet'))
   }
   if(award)n.append(el('span','+'+fmt(award),'award'))
+  labelSeat(n,p,leader===id)
   return n
 }
 function sizeValue(){
@@ -333,6 +353,45 @@ function showSize(){
   $('less').disabled=Number($('slider').value)<=0
   $('more').disabled=Number($('slider').value)>=Number($('slider').max)
   if($('raiseBtn'))$('raiseBtn').textContent=all?'全下 '+fmt(value):'加注 '+fmt(value)
+}
+function lobbyRobotRanking(slots){
+  if(!state.joined&&slots?.length===6&&slots.every(({id})=>id&&!state.profiles[id]?.tag)){
+    const leader=state.bankrollLeader,last=state.bankrollLast
+    if(leader!==last&&slots.some(({id})=>id===leader)&&slots.some(({id})=>id===last))return {leader,last}
+  }
+  return null
+}
+function lobbySeatPositions(slots,bottom,ranking){
+  const positionsFrom=anchor=>slots.map((_,i)=>(i-anchor+slots.length)%slots.length)
+  if(!ranking)return positionsFrom(bottom)
+  const positions=positionsFrom(slots.findIndex(({id})=>id===ranking.last))
+  const first=slots.findIndex(({id})=>id===ranking.leader)
+  const displaced=positions.indexOf(3)
+  // Move the ranked seats visually while keeping the game's seat indices.
+  positions[displaced]=positions[first]
+  positions[first]=3
+  return positions
+}
+function moveLobbyRanks(slots,previous,next){
+  const seats=[...$('seats').children]
+  const before=lobbySeatPositions(slots,0,previous),after=lobbySeatPositions(slots,0,next)
+  const animate=!reducedMotion.matches&&!document.hidden
+  const moving=seats.flatMap((seat,i)=>before[i]===after[i]?[]:[{
+    seat,i,from:animate?seat.getBoundingClientRect():null
+  }])
+  for(const {seat,i} of moving)seat.classList.replace('p'+before[i],'p'+after[i])
+  if(previous.leader!==next.leader)for(const id of [previous.leader,next.leader]){
+    labelSeat(seats[slots.findIndex(slot=>slot.id===id)],state.profiles[id],id===next.leader)
+  }
+  if(animate){
+    const shifts=moving.map(({seat,from})=>{
+      const to=seat.getBoundingClientRect()
+      return {seat,x:from.left+from.width/2-to.left-to.width/2,y:from.top+from.height/2-to.top-to.height/2}
+    })
+    for(const {seat,x,y} of shifts)seat.animate([
+      {translate:x+'px '+y+'px'},{translate:'0 0'}
+    ],{duration:200,easing:'ease-out'})
+  }
 }
 function draw() {
   const c=state.settings,g=state.game,ids=g?.ids||(isPublic()?state.publicSlots.map(s=>s.id).filter(Boolean):activeIds(c)),a=$('actions')
@@ -358,6 +417,11 @@ function draw() {
   $('street').textContent=g&&!g.result?stages[g.street]:''
   $('board').replaceChildren(...Array.from({length:5},(_,k)=>card(g?.board[k],'empty',true)))
   const slots=isPublic()?state.publicSlots:null
+  const nextRanking=lobbyRobotRanking(slots)
+  if(newHand||!nextRanking)lobbyPayout=null
+  const deferRanking=celebrate&&!newHand&&nextRanking&&lobbyRanking&&!reducedMotion.matches&&
+    (nextRanking.leader!==lobbyRanking.leader||nextRanking.last!==lobbyRanking.last)
+  if(!lobbyPayout&&!deferRanking)lobbyRanking=nextRanking
   const bottom=slots?(state.viewerSlot>=0?state.viewerSlot:Math.max(0,slots.findIndex(s=>s.available))):0
   const hero=slots?(state.joined?ids.indexOf(slots[bottom]?.id):-1):ids.indexOf('hero')
   $('heroSpot').hidden=hero<0
@@ -366,13 +430,14 @@ function draw() {
   $('heroSeat').replaceChildren(...(hero<0?[]:[seatNode(ids[hero],hero,g,ids,c,awards.get(hero),celebrate,0,slots?6:ids.length,true,slots?openMyLobbyCurve:()=>openProfile('hero'))]))
   if(slots?.[bottom]?.leaving)$('heroSeat').firstElementChild?.classList.add('leaving')
   if(slots){
+    const positions=lobbySeatPositions(slots,bottom,lobbyRanking)
     $('seats').replaceChildren(...slots.flatMap((slot,slotIndex)=>{
-      const pos=(slotIndex-bottom+6)%6,i=ids.indexOf(slot.id)
+      const pos=positions[slotIndex],i=ids.indexOf(slot.id)
       if(hero>=0&&i===hero)return []
       const canJoin=state.running&&slot.available&&!state.joined&&!state.reserved
       const join=canJoin?joinPublic:null
       if(!slot.id){const n=button(slot.pending?'已预约':'空位',join,'seat table-6 p'+pos+' vacant');if(slot.pendingIdentity)n.title=slot.pendingIdentity.name;n.disabled=!canJoin;return [n]}
-      const n=seatNode(slot.id,i,g,ids,c,awards.get(i),celebrate,pos,6,false,join)
+      const n=seatNode(slot.id,i,g,ids,c,awards.get(i),celebrate,pos,6,false,join,lobbyRanking?.leader??state.bankrollLeader)
       if(slot.leaving)n.classList.add('leaving')
       n.title=canJoin?'点击上桌':slot.pending?'已预约，下手生效':state.profiles[slot.id].name
       if(slot.pending)n.append(el('small','已预约','seat-note'));if(slot.pendingIdentity)n.title=slot.pendingIdentity.name+' · 下手入座'
@@ -418,15 +483,28 @@ function draw() {
     }
   }
   updateClock()
+  drawLiveResult(g)
   if(celebrate){
-    flyPayouts(awards)
+    const flights=flyPayouts(awards)
     countPot(0,{from:[...awards.values()].reduce((sum,amount)=>sum+amount,0),delay:190})
+    if(deferRanking){
+      const payout=Promise.allSettled(flights.map(flight=>flight.finished))
+      lobbyPayout=payout
+      void payout.then(()=>{
+        if(lobbyPayout!==payout)return
+        lobbyPayout=null
+        if(page!=='home'||!isPublic()||state.game?.hand!==g.hand)return
+        const current=lobbyRobotRanking(state.publicSlots)
+        if(!current)return
+        moveLobbyRanks(state.publicSlots,lobbyRanking,current)
+        lobbyRanking=current
+      })
+    }
   }else if(newHand||potTarget!==(g?.pot||0)){
     countPot(g?.pot||0,newHand?{from:0}:undefined)
   }
   shownHand=shownKey
   showingResult=Boolean(g?.result)
-  drawLiveResult(g)
   updateOdds(g,hero)
 }
 function previewBuy(){$('buyPreview').textContent='首次入座和输光后补码：2,000 筹码；动物资金不足时按可用余额入座。'}

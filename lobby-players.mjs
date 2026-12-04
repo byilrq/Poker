@@ -14,6 +14,9 @@ export function lobbyPlayer(id){return db.prepare('SELECT * FROM lobby_players W
 export function lobbyDevice(key){
   return key?db.prepare('SELECT player FROM lobby_devices WHERE browser=?').get(key)?.player:null
 }
+export function firstLobbyBrowser(id){
+  return db.prepare('SELECT browser FROM lobby_devices WHERE player=? ORDER BY rowid LIMIT 1').get(id)?.browser
+}
 function addPoint(id,balance){
   db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(id,balance,id)
 }

@@ -155,6 +155,21 @@ function nextLobbySeat(s,funds=lobbyBotFunds()){
   if(!robots.length)return free[0]
   return robots.reduce((seat,i)=>funds[s.slots[i]].balance<funds[s.slots[seat]].balance?i:seat)
 }
+function bankrollOrder(slots,funds){
+  return slots.filter(id=>Object.hasOwn(funds,id)).sort((a,b)=>funds[b].balance-funds[a].balance)
+}
+function clockwiseRobotSeats(slots,ranked){
+  if(ranked.length!==BASE.length)return null
+  const bottom=slots.indexOf(ranked.at(-1))
+  const seats=slots.map((_,i)=>slots[(bottom+i)%slots.length])
+  const leader=seats.indexOf(ranked[0])
+  seats[leader]=seats[3]
+  seats[3]=ranked[0]
+  return seats
+}
+function resetRobotDealer(s,seats){
+  return !s.game?.clockwiseLobby||gameSession(s)!==(s.session??0)||seats.some((id,i)=>id!==s.game.ids[i])
+}
 function settle(s,now){
   const g=s.game
   settleLobbyBots(g)
@@ -185,11 +200,14 @@ function start(s,now){
   const resetRobotStacks=gameSession(s)!==(s.session??0)||robotProfitReached
   const pool=lobbyBotFunds()
   s.slots=BASE.map((base,slot)=>s.active[slot]?HUMAN[slot]:base)
-  const ids=s.slots
-  const stacks=ids.map((id,slot)=>{
+  const pure=!s.active.some(Boolean)
+  const beforeRefill=pure&&s.slots.some(id=>pool[id].balance===0)?
+    clockwiseRobotSeats(s.slots,bankrollOrder(s.slots,pool)):null
+  const stacksBySlot=s.slots.map((id,slot)=>{
     const isHuman=human(id)
     const priorBalance=isHuman?lobbyPlayer(s.active[slot].key).balance:pool[id].balance
     const balance=!isHuman&&priorBalance===0?refillLobbyBot(id):priorBalance
+    if(!isHuman)pool[id].balance=balance
     const i=old?.ids.indexOf(id)??-1
     const same=i>=0&&(!isHuman||oldOwners[slot]?.key===s.active[slot]?.key)
     const freshStack=resetStacks||(resetRobotStacks&&!isHuman)||priorBalance===0
@@ -198,9 +216,14 @@ function start(s,now){
     if(!isHuman&&(!carry||chips!==old.stacks[i]))beginLobbyStackPeriod(id,chips)
     return chips
   })
+  const ids=pure?clockwiseRobotSeats(s.slots,bankrollOrder(s.slots,pool)):s.slots
+  const stacks=pure?ids.map(id=>stacksBySlot[s.slots.indexOf(id)]):stacksBySlot
   const lastSlot=old?oldSlots.indexOf(old.ids[old.button]):-1
-  const button=(lastSlot+1)%ids.length
+  const button=pure?
+    (resetRobotDealer(s,ids)||(beforeRefill&&resetRobotDealer(s,beforeRefill))?0:(old.button+1)%ids.length):
+    (lastSlot+1)%ids.length
   s.game=deal({...settings,ids,stacks,button,hand:++s.hand})
+  if(pure)s.game.clockwiseLobby=true
   s.game.session=s.session??0
   s.game.strategyEngine=strategyEngine
   s.game.adaptive=strategyMemoryEnabled()
@@ -224,16 +247,18 @@ function snapshot(row,key,browser){
     const p=identity(s.active[i]);roster[HUMAN[i]]={icon:'👤',name:p.name,tag:p.tag,style:'公共桌真人'}
   }
   const member=key?lobbyPlayer(key):null,funds=lobbyBotFunds(),available=nextLobbySeat(s,funds)
-  const bankrollOrder=s.slots.filter(id=>Object.hasOwn(funds,id))
-    .sort((a,b)=>funds[b].balance-funds[a].balance)
-  const bankrollLeader=bankrollOrder[0]??null,bankrollLast=bankrollOrder.at(-1)??null
+  const ranked=bankrollOrder(s.slots,funds),robotSeats=clockwiseRobotSeats(s.slots,ranked)
+  const bankrollLeader=ranked[0]??null,bankrollLast=ranked.at(-1)??null
   const paused=pausedRemaining!==null,now=Date.now(),waiting=humanWait(s),checking=pendingSeatCheck(s)
   const replayId=s.game?.result?db.prepare('SELECT id FROM public_replays WHERE session=? AND hand=?').get(gameSession(s),s.game.hand)?.id:null
   const game=visible(s.game,observer,true)
   if(game)delete game.tendencies
+  const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s,robotSeats)&&
+    !s.owners.some(owner=>owner&&now-owner.seen<lease)&&robotSeats.every(id=>funds[id].balance>0)?robotSeats[0]:null
   return {mode:'public',tableNumber:1,session:s.session??0,hand:s.hand,revision:row.version,
     settings:{...settings,adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:!paused,paused,canPause:active>=0,notice:'',
-    bankrollLeader,bankrollLast,canNext:!paused&&!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,seatChecksPending:checking,
+    bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,
+    canNext:!paused&&!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,seatChecksPending:checking,
     seatCheck:reserved>=0&&s.owners[reserved].checkUntil?{deadline:s.owners[reserved].checkUntil}:null,
     viewerIdentity:member?identity({key,name:member.nickname}):null,
     game,publicSlots:s.slots.map((id,i)=>({id,available:i===available,pending:!!s.owners[i]&&s.owners[i].key!==s.active[i]?.key,

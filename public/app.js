@@ -288,6 +288,13 @@ function flyPayouts(awards) {
   return flights
 }
 function activeIds(c){return c.watch?c.lineup.slice(0,c.seats):['hero',...c.lineup.slice(0,c.seats-1)]}
+function dealerChip(){
+  const marker=el('span',null,'dealer-chip')
+  marker.setAttribute('role','img')
+  marker.setAttribute('aria-label','庄家')
+  marker.title='庄家'
+  return marker
+}
 function labelSeat(seat,profile,leader){
   const anchor=seat.querySelector('.crown-anchor')
   const crowned=Boolean(anchor&&leader),marker=anchor?.querySelector('.seat-crown')
@@ -297,8 +304,9 @@ function labelSeat(seat,profile,leader){
     crown.title='机器人总资金第一'
     anchor.append(crown)
   }else if(!crowned)marker?.remove()
+  const dealer=seat.querySelector('.dealer')
   seat.setAttribute('aria-label',profile.name+(crowned?'，机器人总资金第一':'')+
-    (seat.querySelector('.dealer')?'，庄家':'')+(seat.classList.contains('active')?'，当前行动':''))
+    (dealer?'，'+dealer.title:'')+(seat.classList.contains('active')?'，当前行动':''))
 }
 function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=id==='hero',onClick=()=>openProfile(id),leader=state.bankrollLeader) {
   const n=button('',onClick,'seat table-'+visualCount+' p'+pos)
@@ -324,7 +332,8 @@ function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=
   head.append(el('span',fmt(chips),'stack'))
   n.append(head)
   if(dealer){
-    const marker=el('span','D','dealer')
+    const marker=dealerChip()
+    marker.classList.add('dealer')
     marker.setAttribute('aria-hidden','true')
     n.append(marker)
   }
@@ -355,22 +364,26 @@ function showSize(){
   if($('raiseBtn'))$('raiseBtn').textContent=all?'全下 '+fmt(value):'加注 '+fmt(value)
 }
 function lobbyRobotRanking(slots){
-  if(!state.joined&&slots?.length===6&&slots.every(({id})=>id&&!state.profiles[id]?.tag)){
-    const leader=state.bankrollLeader,last=state.bankrollLast
-    if(leader!==last&&slots.some(({id})=>id===leader)&&slots.some(({id})=>id===last))return {leader,last}
-  }
-  return null
+  return slots&&state.robotSeats?{leader:state.robotSeats[3],last:state.robotSeats[0],seats:state.robotSeats}:null
 }
 function lobbySeatPositions(slots,bottom,ranking){
-  const positionsFrom=anchor=>slots.map((_,i)=>(i-anchor+slots.length)%slots.length)
-  if(!ranking)return positionsFrom(bottom)
-  const positions=positionsFrom(slots.findIndex(({id})=>id===ranking.last))
-  const first=slots.findIndex(({id})=>id===ranking.leader)
-  const displaced=positions.indexOf(3)
-  // Move the ranked seats visually while keeping the game's seat indices.
-  positions[displaced]=positions[first]
-  positions[first]=3
-  return positions
+  return slots.map(({id},i)=>ranking?ranking.seats.indexOf(id):(i-bottom+slots.length)%slots.length)
+}
+function markNextLobbyDealer(slots,ranking){
+  const id=state.nextRobotDealer
+  if(!id||id!==ranking?.last)return
+  const area=$('seats'),marker=area.querySelector('.dealer')
+  if(!marker)return
+  const former=marker.parentElement
+  const next=area.children[slots.findIndex(slot=>slot.id===id)]
+  if(!next)return
+  marker.title='下一手庄家'
+  marker.setAttribute('aria-label',marker.title)
+  next.append(marker)
+  for(const seat of new Set([former,next])){
+    const player=slots[[...area.children].indexOf(seat)].id
+    labelSeat(seat,state.profiles[player],player===ranking.leader)
+  }
 }
 function moveLobbyRanks(slots,previous,next){
   const seats=[...$('seats').children]
@@ -383,6 +396,7 @@ function moveLobbyRanks(slots,previous,next){
   if(previous.leader!==next.leader)for(const id of [previous.leader,next.leader]){
     labelSeat(seats[slots.findIndex(slot=>slot.id===id)],state.profiles[id],id===next.leader)
   }
+  markNextLobbyDealer(slots,next)
   if(animate){
     const shifts=moving.map(({seat,from})=>{
       const to=seat.getBoundingClientRect()
@@ -443,6 +457,7 @@ function draw() {
       if(slot.pending)n.append(el('small','已预约','seat-note'));if(slot.pendingIdentity)n.title=slot.pendingIdentity.name+' · 下手入座'
       return [n]
     }))
+    if(!lobbyPayout&&!deferRanking)markNextLobbyDealer(slots,lobbyRanking)
   }else $('seats').replaceChildren(...ids.flatMap((id,i)=>i===hero?[]:[seatNode(id,i,g,ids,c,awards.get(i),celebrate,i,ids.length,false,null)]))
   a.replaceChildren(); $('sizing').hidden=true; $('status').textContent=''
   if(!g||g.result){
@@ -792,7 +807,9 @@ function drawReplay() {
     if(frame.event?.seat===i)box.classList.add('selected')
     const chips=fmt(frame.stacks[i])
     const label=el('strong'),p=state.profiles[game.ids[i]]
-    label.append(p?.avatar?avatarName(p):name,(i===game.button?' · D':'')+' '+chips)
+    label.append(p?.avatar?avatarName(p):name)
+    if(i===game.button)label.append(dealerChip())
+    label.append(' '+chips)
     box.append(label)
     const hole=el('div',null,'cards')
     hole.dataset.combo='hole'
@@ -844,10 +861,13 @@ async function openProfile(id,admin=false,period){
     route('profile')
     const p=profile.player,s=profile.stats
     const ratio=(value,total)=>total?(100*value/total).toFixed(1)+'%':'—'
-    const info=state.profiles[id]
-    const botTable=lobby?'大厅'+(selected.botStyle?'（'+selected.botStyle+'）':''):'私人桌'
-    $('who').replaceChildren(personal?'闲 · 战绩':myLobby||admin?selected.nickname+' #'+selected.tag:avatarName(info,' · '+botTable))
-    $('profileBack').textContent=profileBack==='preferences'?'返回设置':'返回牌桌'
+    const heading=$('who')
+    if(personal||myLobby||admin)heading.textContent=personal?'闲 · 战绩':selected.nickname+' #'+selected.tag
+    else{
+      const botStyle=selected.botStyle??state.botStyleOptions?.[state.botStyles?.[id]]
+      heading.replaceChildren(avatarName(state.profiles[id]))
+      if(botStyle)heading.append(el('small','（'+botStyle+'）','profile-style'))
+    }
     $('profileLibrary').hidden=!personal
     const data={
       '总资金':fmt(p.balance),[personal?'本期净收益':'余额变化']:selected.tableStack?

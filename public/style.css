@@ -253,20 +253,30 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
 .avatar-label { display: inline-flex; align-items: center; gap: 5px; }
 .avatar-label .robot-avatar { flex: none; }
 .seat .stack { font-size: 1.04rem; overflow-wrap: anywhere; }
+.dealer-chip {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 20px;
+  height: 20px;
+  border: 1px solid #ffb4b5;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -11deg, #ffe4df 0deg 22deg, #c8303b 22deg 60deg);
+  box-shadow: 0 1px 4px #061b13;
+}
+.dealer-chip::before {
+  content: '';
+  width: 66%;
+  height: 66%;
+  border: 1px solid #ffd0c9;
+  border-radius: 50%;
+  background: #971f2c;
+}
 .dealer {
   position: absolute;
   bottom: calc(100% + 4px);
   left: 50%;
   transform: translateX(-50%);
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #f0d494;
-  color: #14251c;
-  font: 800 13px/1 system-ui;
-  box-shadow: 0 1px 4px #061b13;
 }
 .bet { color: var(--gold); font-size: 1.12rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .p0 { bottom: 9px; left: 50%; transform: translateX(-50%); }
@@ -442,6 +452,11 @@ small { font-size: .85rem; }
 details { padding: 10px 2px; }
 summary { cursor: pointer; }
 .title { margin: 14px 0; }
+#profile > .title { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+#who { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; overflow-wrap: anywhere; }
+#who .avatar-label { max-width: 100%; }
+#who .profile-style { font-size: .75em; font-weight: 500; }
+#profileBack { align-self: start; white-space: nowrap; }
 .twocol, #metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 label { display: block; }
 form label, details label { font-size: .9rem; margin: 7px 0; color: #d6e3d7; }
@@ -521,6 +536,7 @@ dialog .title { margin: 0 0 10px; }
 .replay-player.folded { opacity: .65; }
 .replay-player.selected { border-color: var(--gold); }
 .replay-player strong { font-size: .84rem; overflow-wrap: anywhere; }
+.replay-player .dealer-chip { width: 14px; height: 14px; margin-inline-start: 4px; }
 #replayMove { min-height: 1.4em; }
 #replayReason:empty, #replayPots:empty { display: none; }
 #replayProgress { min-width: 52px; color: var(--dim); text-align: center; font-variant-numeric: tabular-nums; }

@@ -13,7 +13,7 @@ const modelReasons={credentials:'尚未配置云端凭据',credentials_unreadabl
   invalid_move:'返回动作无效',daily_limit:'今日调用上限已到',hand_limit:'本手调用上限已到',probe_limit:'今日测试次数已到'}
 let localNickname;try{localNickname=localStorage.getItem('poker.publicNickname')}catch{}
 function rememberNickname(name){localNickname=name;try{localStorage.setItem('poker.publicNickname',name)}catch{}}
-let state,page='home',busy=false,reading=false,draft,profile,axis='profit',viewEpoch=0,receivedAt=0,deleteTarget=null
+let state,page='home',busy=false,reading=false,draft,profile,axis='profit',viewEpoch=0,receivedAt=0
 const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
 let potValue=0,potTarget=0,potFrame,shownHand,showingResult=false
@@ -444,7 +444,6 @@ function draw() {
   const handNumber=isPublic()?state.hand??g?.hand:g?.hand
   const hand=handNumber===undefined?'':'第 '+handNumber+' 手'
   const limits=(g?.sb||c.sb)+'/'+(g?.bb||c.bb)
-  $('lobbyLabel').hidden=!isPublic()
   $('hand').textContent=hand
   $('limits').textContent=isPublic()?'盲注 '+limits:limits
   $('blinds').title='盲注 '+limits
@@ -660,7 +659,6 @@ async function settings(){
   try{accept(await api('table'),true)}catch(e){error(e);return}
   draft=structuredClone(state); route('preferences')
   $('owlProviderLegend').replaceChildren(avatarName(draft.profiles.owl,'的出牌方式 · 仅私人桌'))
-  void loadRooms()
   void loadPlayerAdmin()
   void loadOpponentProfiles()
   const c=draft.settings
@@ -672,7 +670,6 @@ async function settings(){
   for(const k of ['sb','bb','buyIn','cashoutMultiple','model','timeout','provider'])$(k).value=c[k]
   $('chipRuleStatus').textContent=''
   $('cloudPerHand').value=c.cloudPerHand??2
-  if(c.timeout===5)$('timeout').value=15
   $('adaptive').checked=c.adaptive===true
   $('trainingEnabled').checked=c.trainingEnabled===true
   $('trainingStyle').replaceChildren(...Object.entries(draft.botStyleOptions).map(([id,name])=>new Option(name,id)))
@@ -680,13 +677,13 @@ async function settings(){
   $('cfAccount').value=''
   $('count').value=c.seats;order();providerLabel();previewBuy()
   renderBotStyles()
-  $('funds').replaceChildren(...Object.entries(draft.players).map(([id,p])=>{
+  $('funds').replaceChildren(...Object.entries(draft.players).filter(([id])=>id!=='hero').map(([id,p])=>{
     const row=el('div',null,'fundrow')
     const curve=button(null,()=>openProfile(id))
-    curve.append(id==='hero'?state.profiles[id].name:avatarName(state.profiles[id]))
+    curve.append(avatarName(state.profiles[id]))
     curve.setAttribute('aria-label',state.profiles[id].name+'的私人桌资金曲线')
     row.append(curve,el('b',fmt(p.balance),'bankroll-value'))
-    if(id!=='hero')row.append(button('重置',()=>openReset(id)))
+    row.append(button('重置',()=>openReset(id)))
     return row
   }))
 }
@@ -703,7 +700,7 @@ $('confirmReset').onclick=()=>{
   void send({action:'reset',id:resetTarget,cfgVersion:draft.cfgVersion},()=>{$('resetDialog').close();void settings()})
 }
 $('resetLobbyRobots').onclick=()=>{
-  $('lobbyRobotResetMessage').textContent='六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留。本手会先结算。'
+  $('lobbyRobotResetMessage').textContent='六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享资金曲线与统计也会保留。本手会先结算。'
   error(null)
   $('lobbyRobotResetDialog').showModal()
 }
@@ -919,7 +916,7 @@ async function openProfile(id,admin=false,period){
     const p=profile.player,s=profile.stats
     const ratio=(value,total)=>total?(100*value/total).toFixed(1)+'%':'—'
     const heading=$('who')
-    if(personal||myLobby||admin)heading.textContent=personal?'闲 · 战绩':selected.nickname+' #'+selected.tag
+    if(personal||myLobby||admin)heading.textContent=personal?'闲 #0001 · 两桌共享战绩':selected.nickname+' #'+selected.tag
     else{
       const botStyle=selected.botStyle??state.botStyleOptions?.[state.botStyles?.[id]]
       heading.replaceChildren(avatarName(state.profiles[id]))
@@ -1064,19 +1061,6 @@ $('confirmJoin').onclick=()=>{
   const name=$('joinNickname').value.trim();if(!name){error(Error('请输入昵称'));return}
   void send({action:'join',name},()=>{rememberNickname(name);$('joinDialog').close()})
 }
-async function loadRooms(){
-  try{
-    const list=await api('rooms')
-    $('roomCount').textContent='私人桌 #'+state.tableNumber+' · '+list.count+' / '+list.limit
-    $('roomList').replaceChildren(...(list.rooms.length?list.rooms.map(r=>{
-      const row=el('div',null,'room-row'),info=el('div')
-      info.append(el('small',r.seats+' 人桌 · '+r.completed+' 手 · '+(r.active?'进行中':r.running?'自动对局':'空闲')))
-      row.append(info,button('删除',()=>{deleteTarget=r;$('deleteRoomMessage').textContent='确定删除私人桌 #'+r.number+'？';$('deleteRoomError').textContent='';$('deleteRoomDialog').showModal();$('cancelRoomDelete').focus()},'danger'))
-      return row
-    }):[el('small','暂无私人桌')]))
-  }catch(e){error(e)}
-}
-$('reloadRooms').onclick=loadRooms
 function showPlayerAdmin({players,limit,deleting}){
   $('lobbyPlayerCount').textContent=players.length+' / '+limit+' 个注册账号'
   $('deleteAllLobbyPlayers').disabled=deleting||players.every(p=>p.protected)
@@ -1085,12 +1069,12 @@ function showPlayerAdmin({players,limit,deleting}){
   if(deleting)playerAdminTimer=setTimeout(()=>{if(page==='preferences')void loadPlayerAdmin()},2500)
   $('lobbyPlayerAdmin').replaceChildren(...(players.length?players.map(p=>{
     const row=el('div',null,'room-row'),data=el('div')
-    data.append(el('b',p.nickname+' #'+p.tag),el('small',p.status+' · '+fmt(p.balance)+' 筹码 · '+fmt(p.hands)+' 手 · 自动补满 '+fmt(p.refills)+' 次'))
+    data.append(el('b',p.nickname+' #'+p.tag+(p.protected?' · 管理员':'')),el('small',p.status+' · '+fmt(p.balance)+' 筹码 · '+fmt(p.hands)+' 手 · 自动补满 '+fmt(p.refills)+' 次'))
     const actions=el('div',null,'player-admin-actions')
     actions.append(button('资金曲线',()=>openProfile(p.id,true)),button(p.protected?'重置':'删除',()=>{
       if(p.protected){
         openPlayerOperation({action:'reset-owner',confirmed:true},'重置闲 #0001','确认重置',
-          '重置闲的大厅余额、资金曲线、统计和共享画像，并清空私人桌牌谱与战绩。私人桌将从第 1 手重新开始。')
+          '重置闲 #0001 在大厅和私人桌的共享余额、资金曲线、统计和共享画像，并清空私人桌牌谱与战绩。请先结束两桌中闲正在参与的手牌。私人桌将从第 1 手重新开始。')
       }else openPlayerOperation({action:'delete',id:p.id},'删除真人玩家','永久删除',
         '删除 '+p.nickname+' #'+p.tag+' 的余额、手数、资金曲线、设备记录和两桌共用的画像，释放编号？')
     },'danger'))
@@ -1169,7 +1153,7 @@ function openPlayerOperation(operation,title,confirm,message){
   $('playerDeleteDialog').showModal()
 }
 $('deleteAllLobbyPlayers').onclick=()=>openPlayerOperation({action:'delete-all',confirmed:true},
-  '删除其他真人玩家','永久删除','删除闲 #0001 以外的真人账号和画像，并释放编号。正在进行的对局会先结算。')
+  '删除其他真人玩家','永久删除','删除 #0002（含）及以后所有真人账号和画像，并释放编号。管理员闲 #0001 保留。正在进行的对局会先结算。')
 $('cancelPlayerDelete').onclick=()=>$('playerDeleteDialog').close()
 $('confirmPlayerDelete').onclick=async()=>{
   const control=$('confirmPlayerDelete')
@@ -1180,18 +1164,6 @@ $('confirmPlayerDelete').onclick=async()=>{
     if(deletePlayerTarget.action==='reset-owner')await settings()
     else {showPlayerAdmin(result);void loadOpponentProfiles()}
   }catch(e){$('playerDeleteError').textContent=e.message}finally{control.disabled=false}
-}
-$('cancelRoomDelete').onclick=()=>$('deleteRoomDialog').close()
-$('deleteRoomDialog').addEventListener('close',()=>{deleteTarget=null})
-$('confirmRoomDelete').onclick=async()=>{
-  if(!deleteTarget)return
-  const target=deleteTarget,control=$('confirmRoomDelete')
-  control.disabled=true
-  try{
-    await api('rooms',{action:'delete',id:target.id,confirmed:true});$('deleteRoomDialog').close()
-    if(target.current&&!isPublic())location.reload()
-    else await loadRooms()
-  }catch(e){$('deleteRoomError').textContent=e.message}finally{control.disabled=false}
 }
 async function init(){
   try{accept(await api(privatePage?'table':'public'),true)}

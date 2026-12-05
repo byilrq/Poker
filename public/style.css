@@ -638,7 +638,7 @@ header nav #switchTable { display: flex; justify-content: center; gap: 4px; widt
 .room-row div { display:grid; gap:4px; min-width:0; }
 .room-row small { overflow-wrap:anywhere; }
 button.danger { color:#ffb4a9; border-color:#9d5650; }
-#deleteRoomError { color:#ffb4a9; }
+
 
 .seat .nickname { max-width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
 #joinTag { display:block; margin:.35rem 0; }

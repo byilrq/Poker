@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, playerStats, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, curve, finishedHand, listHands, markHand, roomList, removeRoom, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, chipRules, setChipRules, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, finishedHand, listHands, markHand, ownerReserved, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, chipRules, setChipRules, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
 import { visible, profiles, bots, play, valid, legal } from './poker.mjs'
 import { config, begin, reset, dueAt, privateSettings } from './table.mjs'
 import { botMove, cloudProviders, ModelError, probeModel, providers } from './opponents.mjs'
@@ -103,7 +103,7 @@ const playerCookie=req=>req.headers.cookie?.match(/(?:^|;\s*)xian_player=([a-f0-
 function playerAdmin(){
   const statuses=lobbyPlayerStatus()
   return {limit:LOBBY_PLAYER_LIMIT,deleting:lobbyDeletePlayersPending(),
-    players:lobbyPlayers().map(player=>({...player,protected:player.id===PRIVATE_PLAYER_ID,status:statuses.get(player.id)??'未入座'}))}
+    players:lobbyPlayers().map(player=>({...player,protected:player.id===PRIVATE_PLAYER_ID,status:player.id===PRIVATE_PLAYER_ID?(statuses.get(player.id)??'大厅未入座')+(ownerReserved('private')>0?' · 私人桌对局中':' · 管理员'):(statuses.get(player.id)??'未入座')}))}
 }
 async function body(req) {
   if(req.headers['content-type']?.split(';')[0]!=='application/json') throw Error('请求格式无效')
@@ -138,7 +138,7 @@ const server=createServer(async(req,res)=>{
         'Cache-Control':type==='image/png'?'public, max-age=86400':security['Cache-Control']})
       return res.end(req.method==='HEAD'?undefined:files.get(path))
     }
-    if(!['/api/table','/api/profile','/api/lobby-profile','/api/lobby-bot-profile','/api/private-bot-profile','/api/lobby-players','/api/opponent-memory','/api/lobby-rules','/api/chip-rules','/api/lobby-robot-reset','/api/hands','/api/hand-logs','/api/lobby-hand-logs','/api/ai','/api/cloudflare-credentials','/api/public','/api/rooms'].includes(path)) return reply(res,404,{error:'页面不存在'})
+    if(!['/api/table','/api/profile','/api/lobby-profile','/api/lobby-bot-profile','/api/private-bot-profile','/api/lobby-players','/api/opponent-memory','/api/lobby-rules','/api/chip-rules','/api/lobby-robot-reset','/api/hands','/api/hand-logs','/api/lobby-hand-logs','/api/ai','/api/cloudflare-credentials','/api/public'].includes(path)) return reply(res,404,{error:'页面不存在'})
     if(privateRoute===publicEndpoints.has(path.slice('/api/'.length)))return reply(res,404,{error:'页面不存在'})
     let session=privateRoute?privateRow():null
     if(privateRoute&&path==='/api/table'&&req.method==='GET'&&!session){
@@ -154,7 +154,6 @@ const server=createServer(async(req,res)=>{
       if(!player)return reply(res,401,{error:'请先打开公共桌'})
       return reply(res,200,publicAction(player,await body(req)))
     }
-    if(path==='/api/rooms'&&req.method==='GET')return reply(res,200,roomList(session?.id))
     if(req.method==='GET') {
       if(path==='/api/lobby-profile'||path==='/api/lobby-bot-profile'){
         const cookie=playerCookie(req),player=cookie&&lobbyDevice(digest(cookie))
@@ -232,19 +231,13 @@ const server=createServer(async(req,res)=>{
       if(path==='/api/profile') {
         const id=url.searchParams.get('id')
         if(id!=='hero') return reply(res,403,{error:'私人桌仅提供自己的资金曲线'})
-        return reply(res,200,{id,player:s.players[id],stats:playerStats('private',row.id,id),points:curve(row.id,id,s.players[id])})
+        return reply(res,200,{...lobbyPlayerProfile(PRIVATE_PLAYER_ID),id:'hero'})
       }
       return reply(res,200,snapshot(s,row.version,row.id))
     }
     if(req.method!=='POST'||!validOrigin(req)) return reply(res,403,{error:'请求来源无效'})
     const input=await body(req)
     const row=session
-    if(path==='/api/rooms'){
-      if(input.action!=='delete'||input.confirmed!==true||!Number.isSafeInteger(input.id)||input.id<1)throw Error('私人桌操作无效')
-      atomic(()=>removeRoom(input.id))
-      trainingCache.delete(input.id)
-      return reply(res,200,roomList(session?.id))
-    }
     if(!row) return reply(res,401,{error:'请刷新后重连牌桌'})
     if(path==='/api/lobby-robot-reset'){
       if(input.confirmed!==true)throw Error('请确认重置大厅机器人')
@@ -263,6 +256,7 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/lobby-players'){
       if(input.action==='reset-owner'&&input.confirmed===true){
         atomic(()=>{
+          if(ownerReserved('private')>0||ownerReserved('lobby')>0)throw Error('闲正在对局，请等待大厅和私人桌本手结算后再重置')
           removePublicPlayer(PRIVATE_PLAYER_ID,{ownerReset:true})
           resetLobbyOwner()
           resetPrivatePlayerData(row)

@@ -11,7 +11,7 @@
 <div class="felt">
   <div id="seats"></div>
   <div class="middle">
-    <div class="table-meta"><span id="lobbyLabel" hidden>大厅</span><span id="hand"></span><span id="blinds"><span class="pot-chip" aria-hidden="true"></span><span id="limits"></span></span></div>
+    <div class="table-meta"><span id="hand"></span><span id="blinds"><span class="pot-chip" aria-hidden="true"></span><span id="limits"></span></span></div>
     <div class="pot" role="group" aria-label="底池 0"><span class="pot-chip" aria-hidden="true"></span><span>底池</span><b id="pot" aria-hidden="true">0</b><span id="potMotion" aria-hidden="true"></span></div>
     <div class="board" id="board" data-combo="board" aria-label="公共牌"></div>
     <div class="street-row"><small id="street"></small><span id="liveReason"></span></div>
@@ -36,8 +36,7 @@
 <dialog id="libraryDialog" aria-labelledby="libraryTitle"><div class="title"><h2 id="libraryTitle">历史牌谱</h2><button id="closeLibrary">关闭</button></div><p class="muted">单手有玩家净赢或净输至少 25 个大盲。</p><label class="filter" id="markedFilter"><input id="onlyMarked" type="checkbox">仅看已标记</label><ol id="library"></ol><div class="dialog-actions"><button id="moreHands" hidden>更早的手牌</button></div></dialog>
 <dialog id="replayDialog" aria-labelledby="replayTitle"><div class="title"><h2 id="replayTitle">回放</h2><button id="closeReplay">关闭</button></div><div id="replayView"><div id="replayStage"></div><div class="board" id="replayBoard" data-combo="board" aria-label="回放公共牌"></div><div id="replayPlayers"></div><p id="replayMove"></p><div class="pot-choices" id="replayPots"></div><p id="replayReason"></p></div><div class="replay-nav"><button id="previousStep">上一步</button><output id="replayProgress"></output><button id="nextStep">下一步</button></div><div class="dialog-actions"><button id="replayMark" aria-pressed="false">标记这手</button><button id="replayList">历史牌谱</button></div></dialog>
 <section id="preferences" hidden><div class="title"><h2>设置</h2><button class="back">返回牌桌</button></div>
-<fieldset id="roomManagement"><legend>私人桌管理</legend><div class="room-heading"><b id="roomCount">私人桌 #6</b><button type="button" id="reloadRooms">刷新</button></div><small>私人桌固定由闲 #0001 对战机器人。</small><div id="roomList"></div></fieldset>
-<fieldset><legend>大厅玩家数据与状态</legend><div class="room-heading"><b id="lobbyPlayerCount"></b><button id="reloadLobbyPlayers" type="button">刷新</button></div><div id="lobbyPlayerAdmin"></div><button id="deleteAllLobbyPlayers" type="button" class="danger" disabled>删除其他真人玩家</button><small id="lobbyPlayerCleanup" role="status"></small></fieldset>
+<fieldset><legend>玩家数据与状态</legend><div class="room-heading"><b id="lobbyPlayerCount"></b><button id="reloadLobbyPlayers" type="button">刷新</button></div><div id="lobbyPlayerAdmin"></div><button id="deleteAllLobbyPlayers" type="button" class="danger" disabled>删除其他真人玩家</button><small id="lobbyPlayerCleanup" role="status"></small></fieldset>
 <fieldset><legend>大厅机器人资金</legend><button id="resetLobbyRobots" type="button" class="danger">重置大厅全部机器人</button><small id="lobbyRobotResetStatus" role="status"></small></fieldset>
 <form id="lobbyRules"><fieldset><legend>大厅规则</legend><label>玩家出牌时限（秒）<input id="lobbyTurnSeconds" type="number" min="1" max="600" step="1" value="20" required></label><label>机器人动作间隔（有人时，秒）<input id="lobbyBotDelay" type="number" min="0" max="60" step="any" value="2" required></label><button id="saveLobbyRules" type="submit">保存大厅规则</button><small id="lobbyRuleStatus" role="status"></small></fieldset></form>
 <form id="chipRules"><fieldset><legend>公共筹码设置 · 大厅与私人桌共用</legend>
@@ -63,12 +62,12 @@
 <label class="setting-toggle"><input id="trainingEnabled" type="checkbox">在私人桌提示建议操作</label>
 <label>辅助策略<select id="trainingStyle"></select></label>
 <small>轮到你时，点桌内左侧的建议即可出牌。</small></section>
-<section class="private-setting-section"><h3>私人桌资金</h3><div id="funds"></div><button type="button" id="resetAll">重置私人桌机器人资金</button></section>
+<section class="private-setting-section"><h3>私人桌资金</h3><small>仅管理私人桌机器人资金。真人账户统一在「玩家数据与状态」中管理。</small><div id="funds"></div><button type="button" id="resetAll">重置私人桌机器人资金</button></section>
 <section class="private-setting-section"><h3>机器人出场顺序</h3><div id="lineup"></div><small>私人桌机器人按列表顺序入座。</small></section>
 </fieldset>
 <fieldset><legend>对手记忆画像</legend><div id="opponentProfiles"></div><details><summary>Metacap 运行统计（最近 7 天）</summary><div id="metacapUsage"></div></details></fieldset>
 <fieldset><legend>机器人策略</legend>
-<div id="botStyles"></div><small>两桌共用牌风，从下一手起生效。更换牌风会为该机器人建立新画像。Deep CFR 用于六人桌，其他人数按加权均衡牌风出牌。</small>
+<div id="botStyles"></div><small>注1：两桌共用牌风策略，下一手起生效。更换牌风会为该机器人建立新画像。</small><small>注2：Deep CFR 仅适用于六人桌策略，其他人数按加权均衡牌风出牌。</small>
 <label class="setting-toggle"><input id="adaptive" type="checkbox" aria-describedby="memoryStatus">使用对手记忆（大厅与私人桌共用）</label><small id="memoryStatus">加权范围＋混合策略（本地）和Metacap策略开启后使用，Deep CFR 为固定模型不适用。</small></fieldset>
 <button class="primary wide" type="submit">保存设置</button><small>牌桌设置从下一手生效。</small>
 </form>
@@ -76,7 +75,6 @@
 </section>
 <dialog id="joinDialog" aria-labelledby="joinTitle"><div class="title"><h2 id="joinTitle">加入公共桌</h2><button id="cancelJoin" type="button">取消</button></div><label>昵称（最多 12 个字符）<input id="joinNickname" type="text" maxlength="24" autocomplete="off" placeholder="玩家"></label><small id="joinTag"></small><p class="muted" id="joinBuyIn">下一手自动入座。</p><div class="dialog-actions"><button id="confirmJoin" type="button" class="primary">确认落座</button></div></dialog>
 <dialog id="nicknameChartDialog" aria-labelledby="nicknameChartTitle"><form id="nicknameChartForm"><div class="title"><h2 id="nicknameChartTitle">查看我的资金曲线</h2><button id="cancelNicknameChart" type="button">取消</button></div><label>昵称<input id="nicknameChart" type="text" maxlength="24" autocomplete="off" required></label><div class="dialog-actions"><button type="submit" class="primary">查看</button></div></form></dialog>
-<dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><div class="title"><h2 id="deleteRoomTitle">删除私人桌</h2><button id="cancelRoomDelete" type="button">取消</button></div><p id="deleteRoomMessage"></p><p class="muted">此操作不可撤销，私人桌的牌谱、战绩、会话及 AI 凭据都会删除；共享机器人总资金和公共桌保留。</p><p id="deleteRoomError" role="alert"></p><div class="dialog-actions"><button id="confirmRoomDelete" type="button" class="danger">确认删除</button></div></dialog>
 <dialog id="resetDialog" aria-labelledby="resetTitle"><div class="title"><h2 id="resetTitle">重置资金</h2><button id="cancelReset" type="button" autofocus>取消</button></div><p id="resetMessage"></p><div class="dialog-actions"><button id="confirmReset" type="button" class="danger">确认重置</button></div></dialog>
 <dialog id="lobbyRobotResetDialog" aria-labelledby="lobbyRobotResetTitle"><div class="title"><h2 id="lobbyRobotResetTitle">重置大厅机器人</h2><button id="cancelLobbyRobotReset" type="button" autofocus>取消</button></div><p id="lobbyRobotResetMessage"></p><div class="dialog-actions"><button id="confirmLobbyRobotReset" type="button" class="danger">确认重置</button></div></dialog>
 <dialog id="playerDeleteDialog" aria-labelledby="playerDeleteTitle"><div class="title"><h2 id="playerDeleteTitle">删除真人玩家</h2><button id="cancelPlayerDelete" type="button" autofocus>取消</button></div><p id="playerDeleteMessage"></p><small id="playerDeleteError" role="alert"></small><div class="dialog-actions"><button id="confirmPlayerDelete" type="button" class="danger">永久删除</button></div></dialog>

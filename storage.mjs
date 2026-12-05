@@ -201,7 +201,44 @@ atomic(()=>{
 })
 export function botFunds(){return Object.fromEntries(db.prepare(`SELECT b.bot,b.balance,coalesce(sum(r.amount),0) committed FROM bot_bankroll b LEFT JOIN bot_reservations r ON r.bot=b.bot GROUP BY b.bot`).all().map(({bot,balance,committed})=>[bot,{balance,committed,available:balance-committed}]))}
 export function lobbyBotFunds(){return Object.fromEntries(db.prepare('SELECT bot,balance FROM lobby_bot_bankroll').all().map(({bot,balance})=>[bot,{balance}]))}
-export function syncFunds(s){for(const [id,p] of Object.entries(botFunds()))s.players[id].balance=p.balance;return s}
+export function ownerBalance(){
+  const row=db.prepare('SELECT balance FROM lobby_players WHERE id=?').get(PRIVATE_PLAYER_ID)
+  if(!row)throw Error('管理员账号不存在')
+  return row.balance
+}
+export function ownerReserved(table){
+  if(table==='private'){
+    const row=privateRow(),g=row&&JSON.parse(row.state).game
+    const i=g?.ids.indexOf('hero')??-1
+    return g&&!g.result&&i>=0?g.initial[i]:0
+  }
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_table'").get())return 0
+  const row=db.prepare('SELECT state FROM public_table WHERE id=1').get()
+  if(!row)return 0
+  const s=JSON.parse(row.state),g=s.game
+  if(!g||g.result)return 0
+  return g.ids.reduce((n,id,i)=>n+(id.startsWith('human')&&s.active[Number(id.slice(5))-1]?.key===PRIVATE_PLAYER_ID?g.initial[i]:0),0)
+}
+export function ownerAvailable(table){return Math.max(0,ownerBalance()-ownerReserved(table==='private'?'lobby':'private'))}
+export function recordOwnerPoint(balance){
+  db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(PRIVATE_PLAYER_ID,balance,PRIVATE_PLAYER_ID)
+}
+export function settleOwner(delta,table){
+  const {balance}=db.prepare('UPDATE lobby_players SET balance=balance+?,hands=hands+1 WHERE id=? RETURNING balance').get(delta,PRIVATE_PLAYER_ID)
+  if(balance<ownerReserved(table==='private'?'lobby':'private'))throw Error('管理员共享资金预留不足')
+  recordOwnerPoint(balance)
+  if(balance===0){
+    db.prepare('UPDATE lobby_players SET balance=?,refills=refills+1 WHERE id=?').run(RESET_FUNDS,PRIVATE_PLAYER_ID)
+    recordOwnerPoint(RESET_FUNDS)
+    return RESET_FUNDS
+  }
+  return balance
+}
+export function syncFunds(s){
+  for(const [id,p] of Object.entries(botFunds()))s.players[id].balance=p.balance
+  s.players.hero.balance=ownerBalance()
+  return s
+}
 function recordFunds(scope,id,balance){
   db.prepare(`INSERT INTO robot_fund_points SELECT ?,?,coalesce(max(sample)+1,0),?
     FROM robot_fund_points WHERE scope=? AND bot=?`).run(scope,id,balance,scope,id)
@@ -338,7 +375,8 @@ export function journal(room,s) {
   g.ids.forEach((id,i)=>{
     recordStats('private',room,id,g,i)
     const p=s.players[id],delta=g.stacks[i]-g.initial[i]
-    p.balance=bots.includes(id)?shared[id].balance:p.balance+delta; p.profit+=delta; p.netBB+=delta/g.bb
+    p.balance=bots.includes(id)?shared[id].balance:settleOwner(delta,'private'); p.profit+=delta; p.netBB+=delta/g.bb
+    if(id==='hero')recordStats('lobby-human',0,PRIVATE_PLAYER_ID,g,i)
     p.hands++; p.vpip+=Number(g.vpip[i]); p.pfr+=Number(g.pfr[i])
     point.run(room,id,p.epoch,g.hand,p.balance,p.profit,g.bb)
   })

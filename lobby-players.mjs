@@ -1,4 +1,4 @@
-import {db,atomic,RESET_FUNDS,PRIVATE_PLAYER_ID,playerStats} from './storage.mjs'
+import {db,atomic,RESET_FUNDS,PRIVATE_PLAYER_ID,playerStats,ownerBalance,ownerReserved,recordOwnerPoint,settleOwner} from './storage.mjs'
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS lobby_players(id INTEGER PRIMARY KEY AUTOINCREMENT,nickname TEXT NOT NULL,nickname_key TEXT NOT NULL UNIQUE,
@@ -91,6 +91,17 @@ atomic(()=>{
   db.exec("INSERT INTO app_meta VALUES('reserved-private-owner-v1','1')")
 })
 
+// Idempotent migration: the existing lobby account is the single source of truth.
+// Honor both pre-upgrade live hands, even if the old independent balances allowed more chips than the owner currently has.
+atomic(()=>{
+  if(!db.prepare("INSERT OR IGNORE INTO app_meta VALUES('shared-owner-bankroll-v1','1')").run().changes)return
+  const minimum=ownerReserved('private')+ownerReserved('lobby')
+  const balance=ownerBalance()
+  if(balance<minimum){
+    db.prepare('UPDATE lobby_players SET balance=? WHERE id=?').run(minimum,PRIVATE_PLAYER_ID)
+    recordOwnerPoint(minimum)
+  }
+})
 export function claimLobbyPlayer(key,name,legacy=false){
   let player=db.prepare('SELECT id FROM lobby_players WHERE nickname_key=?').get(nameKey(name))?.id
   if(!player){
@@ -112,6 +123,7 @@ export function migrateLobbyPlayer(key,name){
   return claimLobbyPlayer(key,duplicate?[...name].slice(0,5).join('')+'-'+key.slice(0,6):name,true)
 }
 export function settleLobbyPlayer(id,delta){
+  if(id===PRIVATE_PLAYER_ID)return settleOwner(delta,'lobby')
   const balance=db.prepare('UPDATE lobby_players SET balance=balance+?,hands=hands+1 WHERE id=? RETURNING balance').get(delta,id)?.balance
   if(balance===undefined)return
   addPoint(id,balance)
@@ -121,10 +133,10 @@ export function settleLobbyPlayer(id,delta){
   }
 }
 export function resetLobbyPlayerHistory(){
-  db.exec(`DELETE FROM lobby_points;
-    INSERT INTO lobby_points SELECT id,0,balance FROM lobby_players;
-    UPDATE lobby_players SET hands=0,refills=0;
-    DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0`)
+  db.prepare('DELETE FROM lobby_points WHERE player<>?').run(PRIVATE_PLAYER_ID)
+  db.prepare('INSERT INTO lobby_points SELECT id,0,balance FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  db.prepare('UPDATE lobby_players SET hands=0,refills=0 WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player<>?").run(String(PRIVATE_PLAYER_ID))
 }
 export function lobbyPlayers(){
   return db.prepare('SELECT id,nickname,balance,hands,refills,created FROM lobby_players ORDER BY id').all()
@@ -152,7 +164,8 @@ export function resetLobbyOwner(){
   addPoint(PRIVATE_PLAYER_ID,RESET_FUNDS)
 }
 export function deleteLobbyPlayer(id){
-  if(id===PRIVATE_PLAYER_ID)throw Error('闲 #0001 是私人桌固定账号，只能重置')
+  if(!Number.isSafeInteger(id)||id<2)throw Error('闲 #0001 是管理员，只能重置')
   if(!db.prepare('DELETE FROM lobby_players WHERE id=?').run(id).changes)throw Error('玩家不存在')
   db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player=?").run(String(id))
+  db.prepare("DELETE FROM lobby_opponent_memory WHERE scope='lobby-human' AND player=?").run(String(id))
 }

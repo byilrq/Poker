@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, ownerAvailable, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
 import { deal, legal, valid, play, visible, profiles } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
 import { archiveWorthy } from './poker-stats.mjs'
@@ -241,7 +241,7 @@ function start(s,now){
   s.owners=s.owners.map((o,i)=>o&&(keepingSeat(s,i)||now-o.seen<lease)?o:null)
   const settings=lobbySettings()
   const old=s.game??s.carryAfterReset, oldSlots=s.slots, oldOwners=s.active
-  s.active=s.owners.map(o=>o?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
+  s.active=s.owners.map(o=>o&&(o.key!==PRIVATE_PLAYER_ID||ownerAvailable('lobby')>0)?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
   // Cash out all seats only after the previous hand is settled. Account balances
   // already include its P/L, so starting a new stack must not credit it twice.
   const resetStacks=s.active.some(player=>player&&!oldOwners.some(owner=>owner?.key===player.key&&!owner.released))||
@@ -253,7 +253,7 @@ function start(s,now){
   const pure=!s.active.some(Boolean)
   const stacksBySlot=s.slots.map((id,slot)=>{
     const isHuman=human(id)
-    const priorBalance=isHuman?lobbyPlayer(s.active[slot].key).balance:pool[id].balance
+    const priorBalance=isHuman?(s.active[slot].key===PRIVATE_PLAYER_ID?ownerAvailable('lobby'):lobbyPlayer(s.active[slot].key).balance):pool[id].balance
     const balance=!isHuman&&priorBalance===0?refillLobbyBot(id):priorBalance
     if(!isHuman)pool[id].balance=balance
     const i=old?.ids.indexOf(id)??-1
@@ -472,17 +472,20 @@ function detachPlayers(s,ids){
 }
 
 function clearPublicPlayers(s){
-  const ids=db.prepare('SELECT id FROM lobby_players WHERE id<>?').all(PRIVATE_PLAYER_ID).map(row=>row.id)
+  const ids=db.prepare('SELECT id FROM lobby_players WHERE id>=2').all().map(row=>row.id)
   detachPlayers(s,ids)
-  db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player<>?").run(String(PRIVATE_PLAYER_ID))
-  db.prepare('DELETE FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  for(const id of ids){
+    db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player=?").run(String(id))
+    db.prepare("DELETE FROM lobby_opponent_memory WHERE scope='lobby-human' AND player=?").run(String(id))
+  }
+  db.prepare('DELETE FROM lobby_players WHERE id>=2').run()
   delete s.deletePlayersPending
 }
 export function lobbyDeletePlayersPending(){return Boolean(read().s.deletePlayersPending)}
 export function requestDeletePublicPlayers(){
   return atomic(()=>{
     const row=read(),s=row.s
-    if(s.game&&!s.game.result&&s.active.some(player=>player&&player.key!==PRIVATE_PLAYER_ID))s.deletePlayersPending=true
+    if(s.game&&!s.game.result&&s.active.some(player=>player&&player.key>=2))s.deletePlayersPending=true
     else clearPublicPlayers(s)
     write(row)
   })

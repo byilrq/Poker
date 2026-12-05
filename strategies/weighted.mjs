@@ -158,8 +158,11 @@ export function budgetMove(view){
   return {action:view.legal.call?'fold':'check'}
 }
 
-export function weightedMove(view,preset,tendencies,random,deadline){
-  if(performance.now()>=deadline)return budgetMove(view)
+export function weightedMove(view,preset,tendencies,random,deadline,report){
+  if(performance.now()>=deadline){
+    if(report)report.engine='budget'
+    return budgetMove(view)
+  }
   const hero=view.turn, board=view.board.map(cardId), [a,b]=view.hole[hero].map(cardId)
   const moves=candidates(view,view.street===0?preflopMoves(view,preset,a,b):null)
   if(moves.length===1)return moves[0]
@@ -203,7 +206,10 @@ export function weightedMove(view,preset,tendencies,random,deadline){
     total+=weight
     if(exact&&++indexB===unseen.length)indexB=++indexA+1
   }
-  if(!total)return budgetMove(view)
+  if(!total){
+    if(report)report.engine='budget'
+    return budgetMove(view)
+  }
   const allowRaise=view.street===0||postflopRaise(view,preset,models,current,a,b,won/total,random)
   return choose(plans,view,preset,total,random,allowRaise)
 }

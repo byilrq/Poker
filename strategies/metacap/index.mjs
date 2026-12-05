@@ -32,7 +32,7 @@ export function metacapState(view,context) {
     state:fold[seat]?'folded':stacks[seat]===0?'all_in':'active',
     is_folded:fold[seat],is_all_in:!fold[seat]&&stacks[seat]===0,bet_this_street:units(bets[seat]),
   }))
-  return {type:'action_request',hand_id:String(view.hand),street:streets[street],seat_to_act:turn,
+  return {type:'action_request',hand_id:context?.session===undefined?String(view.hand):context.session+':'+view.hand,street:streets[street],seat_to_act:turn,
     pot:units(pot),community_cards:view.board,current_bet:units(price),
     min_raise_to:legal.actions.includes('raise')?units(legal.min):0,
     amount_owed:units(Math.max(0,price-bets[turn])),can_check:legal.actions.includes('check'),
@@ -40,22 +40,24 @@ export function metacapState(view,context) {
     players,action_log:actionLog}
 }
 
-export function metacapMove(view,deadline,context) {
-  if(performance.now()>=deadline)return
+export function metacapMove(view,deadline,context,report={}) {
+  if(performance.now()>=deadline){report.reason='budget';return}
   warmMetacap()
-  if(Atomics.load(readiness,0)!==1)return
+  if(Atomics.load(readiness,0)!==1){report.reason='not-ready';return}
   const state=metacapState(view,context)
+  const profile=view.adaptive===true?context?.profile?.():undefined
   const timeout=Math.min(55,deadline-performance.now())
-  if(timeout<=0)return
+  if(timeout<=0){report.reason='budget';return}
   const shared=new SharedArrayBuffer(16), flags=new Int32Array(shared,0,2)
-  const request={state,context:(context?.table??'private')+':'+view.ids[view.turn],
-    remember:view.adaptive===true}
+  const request={state,profile}
   worker.postMessage({request,shared})
   if(Atomics.wait(flags,0,0,timeout)==='timed-out'){
     Atomics.compareExchange(flags,0,0,-1)
+    report.reason='timeout'
     return
   }
-  const action=actions[Atomics.load(flags,1)], legal=view.legal
+  const code=Atomics.load(flags,1), action=actions[code], legal=view.legal
+  report.reason=code===-1?'busy':code===-2?'not-ready':'invalid'
   if(action==='all_in'||action==='raise'){
     if(!legal.actions.includes('raise'))return
     const amount=new DataView(shared).getFloat64(8,true)

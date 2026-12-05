@@ -1,13 +1,11 @@
 import json
 import sys
-from collections import OrderedDict
 
 import upstream
 
 if not upstream._HAVE_EVAL7:
     raise SystemExit("Metacap requires eval7. Install strategies/metacap/requirements.txt.")
 
-contexts = OrderedDict()
 range_equity = upstream.equity_vs_range
 random_equity = upstream.equity_vs_random
 
@@ -26,18 +24,19 @@ print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     try:
         request = json.loads(line)
-        key = request["context"]
-        if request["remember"]:
-            context = contexts.pop(key, None)
-            if context is None:
-                context = ({}, {}, {})
-            contexts[key] = context
-            if len(contexts) > 18:
-                contexts.popitem(last=False)
-        else:
-            context = ({}, {}, {})
-        upstream.PLAYER_STATS, upstream._APPLIED, upstream.LAST_READ = context
-        result = upstream.decide(request["state"])
+        state = request["state"]
+        profile = request.get("profile") or {}
+        upstream.PLAYER_STATS = {}
+        observed = profile.get("observed", 0)
+        for identity, stats in profile.get("stats", {}).items():
+            counters = upstream.default_stats()
+            counters.update(stats)
+            if observed:
+                counters["_last_hand"] = state["hand_id"]
+            upstream.PLAYER_STATS[identity] = counters
+        upstream._APPLIED = {state["hand_id"]: observed} if observed else {}
+        upstream.LAST_READ = {}
+        result = upstream.decide(state)
         print(json.dumps(result), flush=True)
     except (KeyError, TypeError, ValueError, AttributeError):
         print("{}", flush=True)

@@ -7,8 +7,9 @@ DynamicUser=yes
 StateDirectory=xian-poker
 StateDirectoryMode=0700
 WorkingDirectory=/opt/xian-poker
-EnvironmentFile=/opt/xian-poker/.env
-Environment=HOST=127.0.0.1 PORT=8788 ARENA_DATA=/var/lib/xian-poker COOKIE_PATH=/poker/
+Environment=HOST=127.0.0.1 PORT=8080 ARENA_DATA=/var/lib/xian-poker COOKIE_PATH=/ COOKIE_SECURE=1
+EnvironmentFile=-/opt/xian-poker/.env
+EnvironmentFile=-/etc/xian-poker/site.env
 ExecStart=/usr/bin/node /opt/xian-poker/server.mjs
 Restart=on-failure
 RestartSec=2

@@ -33,15 +33,33 @@ export function decisionTendencies(view,id) {
   return view.strategies?.[id]?.useMemory===false?undefined:view.tendencies
 }
 
+function localDecision(view,preset,tendencies,random,deadline,context){
+  if(preset.engine==='fullhouse'&&view.ids.length===6&&performance.now()<deadline)
+    return {move:fullhouseMove(view,random),style:preset.style}
+  let report
+  if(preset.engine==='metacap'){
+    report={engine:'metacap'}
+    const move=metacapMove(view,deadline,context,report)
+    if(move)return {move,style:preset.style,report:{engine:'metacap'}}
+    report.engine='weighted-tight'
+  }
+  const fallback=preset.engine==='fullhouse'?botStylePresets.balanced:
+    preset.engine==='metacap'?botStylePresets.tight:preset
+  return {move:weightedMove(view,preset,tendencies,random,deadline,report),style:fallback.style,report}
+}
+
 export function timedLocalMove(game,view,random=Math.random,context) {
   const id=view.ids[view.turn], preset=view.strategies?.[id]??profiles[id]
-  const fullhouse=preset.engine==='fullhouse'&&view.ids.length===6
-  const metacap=preset.engine==='metacap'
   const start=performance.now(),spent=game.strategyMs??0
   const deadline=start+Math.min(actionBudgetMs,handBudgetMs-spent)
-  const move=fullhouse&&start<deadline?fullhouseMove(view,random):
-    (metacap?metacapMove(view,deadline,context):undefined)??
-      weightedMove(view,preset,decisionTendencies(view,id),random,deadline)
-  game.strategyMs=spent+performance.now()-start
+  const {move,report}=localDecision(view,preset,decisionTendencies(view,id),random,deadline,context)
+  const ms=performance.now()-start
+  game.strategyMs=spent+ms
+  if(report)context?.record?.({...report,ms})
   return move
+}
+
+export function trainingDecision(view,style,room,profile,players){
+  return localDecision(view,botStylePresets[style],view.adaptive?view.tendencies:undefined,
+    Math.random,performance.now()+actionBudgetMs,{table:'training:'+room,profile,players})
 }

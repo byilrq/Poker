@@ -87,9 +87,11 @@ export async function cloudMove({provider,model,timeout},input,legal,cloudflare)
   return {move:{action:move.action,to:move.action==='raise'?move.to:0},usage}
 }
 
-export async function botMove(game,run=(_context,call)=>call(),table='private') {
+export async function botMove(game,run=(_context,call)=>call(),table='private',profile,players) {
   const seat=game.turn,id=game.ids[seat],state=visible(game,seat)
-  if(id!=='owl'||game.provider==='local')return {move:timedLocalMove(game,state,Math.random,{table}),source:'local'}
+  let strategy
+  const local=()=>timedLocalMove(game,state,Math.random,{table,profile,players,record:details=>{strategy=details}})
+  if(id!=='owl'||game.provider==='local')return {move:local(),source:'local',strategy}
   const {legal}=state
   const input={seat,style:state.strategies?.[id]?.style??profiles[id].style,cards:state.hole[seat],players:state.ids,button:state.button,
     stacks:state.stacks,bets:state.bets,folded:state.fold,board:state.board,pot:state.pot,
@@ -107,7 +109,7 @@ export async function botMove(game,run=(_context,call)=>call(),table='private') 
     const {move}=await run(game,credentials=>cloudMove(game,input,legal,credentials))
     return {move,source:game.provider}
   }catch(error){
-    return {move:timedLocalMove(game,state,Math.random,{table}),source:'fallback',reason:error.reason||'upstream'}
+    return {move:local(),source:'fallback',reason:error.reason||'upstream',strategy}
   }
 }
 

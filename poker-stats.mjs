@@ -1,5 +1,16 @@
 import { preflopObservations } from './memory.mjs'
 
+export function archiveWorthy(game) {
+  const {initial, bb, events}=game
+  if(!bb||!initial)return false
+  const changes=initial.map(()=>0)
+  for(const {seat, action, amount} of events){
+    if(['sb','bb','call','raise'].includes(action))changes[seat]-=amount
+    if(action==='award'||action==='refund')changes[seat]+=amount
+  }
+  return changes.some(delta=>Math.abs(delta)>=25*bb)
+}
+
 export function handStats(g,seat){
   const events=g.events.filter(event=>event.seat===seat)
   const preflop=events.filter(event=>event.street===0)

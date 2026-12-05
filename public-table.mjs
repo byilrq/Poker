@@ -1,8 +1,9 @@
-import { db, atomic, defaults, digest, BUY_IN, HISTORY_LIMIT, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, lobbyStackProfit, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { randomInt } from 'node:crypto'
+import { db, atomic, defaults, digest, BUY_IN, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, lobbyStackProfit, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
 import { deal, legal, valid, play, visible, profiles } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
-import { opponentTendency } from './memory.mjs'
-import { claimLobbyPlayer, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer } from './lobby-players.mjs'
+import { archiveWorthy } from './poker-stats.mjs'
+import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer, resetLobbyPlayerHistory, deleteLobbyPlayer } from './lobby-players.mjs'
 
 // One durable public table, independent of private rooms. No spectator rows.
 const BASE=['bear','owl','eagle','turtle','fox','shark']
@@ -13,7 +14,8 @@ const lease=5*60*1000
 const missedHandLimit=10
 const seatCheckTime=30_000
 const robotBuyInProfitTarget=10_000
-let pausedRemaining=null
+const robotShuffleInterval=120
+const replayPageSize=20
 const initial=()=>({fundsVersion:1,hand:0,game:null,owners:Array(6).fill(null),active:Array(6).fill(null),slots:[...BASE],due:Date.now()})
 db.exec('CREATE TABLE IF NOT EXISTS public_table(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,state TEXT NOT NULL)')
 db.exec('CREATE TABLE IF NOT EXISTS public_hand_logs(hand INTEGER PRIMARY KEY,events TEXT NOT NULL,participants TEXT NOT NULL)')
@@ -27,19 +29,37 @@ function read(){const row=db.prepare('SELECT version,state FROM public_table WHE
 function write(row,increment=true){if(increment)row.version++;db.prepare('UPDATE public_table SET version=?,state=? WHERE id=1').run(row.version,JSON.stringify(row.s));return row}
 const gameSession=s=>s.game?.session??s.session??0
 const resetStatus=s=>({session:s.session??0,pending:Boolean(s.robotResetPending)})
-function applyRobotReset(s){
-  if(s.game)s.game.session=gameSession(s)
+function applyRobotReset(s,now=Date.now()){
+  const g=s.game
+  if(g&&g.ids.some(human)){
+    const {ids,stacks,button}=g
+    s.carryAfterReset={ids,stacks,button}
+  }
+  s.game=null
+  s.settledAt=null
+  s.due=now+(g?settlementDelay(g):0)
   resetLobbyBotFunds()
+  opponentMemory.resetRobots(botStyles())
+  resetLobbyPlayerHistory()
+  db.exec('DELETE FROM public_replays; DELETE FROM public_hand_logs')
+  s.robotHands=0
+  delete s.robotShufflePending
   s.session=(s.session??0)+1
   s.hand=0
   delete s.robotResetPending
+  delete s.robotSeats
+  planRobotSeats(s)
 }
-export function lobbyRobotResetStatus(){return resetStatus(read().s)}
+export function lobbyTableStatus(){
+  const {s}=read()
+  return {lobbyRobotReset:resetStatus(s),lobbyHumanCount:s.active.filter(player=>player&&!player.released).length}
+}
+export function lobbyRobotResetStatus(){return lobbyTableStatus().lobbyRobotReset}
 export function requestLobbyRobotReset(session){
   if(!Number.isSafeInteger(session)||session<0)throw Error('大厅重置请求无效')
   return atomic(()=>{
     const row=read(),s=row.s
-    if(session!==(s.session??0)||s.robotResetPending||(s.hand===0&&s.game?.result))return resetStatus(s)
+    if(session!==(s.session??0)||s.robotResetPending||(s.hand===0&&!s.game))return resetStatus(s)
     if(s.game&&!s.game.result)s.robotResetPending=true
     else applyRobotReset(s)
     write(row)
@@ -47,16 +67,16 @@ export function requestLobbyRobotReset(session){
   })
 }
 const handParticipants=(s,ids)=>ids.map(id=>human(id)?s.active[HUMAN.indexOf(id)]?.key??null:id)
+function replayGame(g){
+  const {hand,ids,initial,bb,sb,button,board,result,events}=visible(g,-1,true)
+  return {hand,ids,initial,bb,sb,button,board,result,events,hole:g.hole}
+}
 function recordHand(s){
-  const g=visible(s.game,-1,true)
-  const participants=handParticipants(s,g.ids)
-  const {hand,ids,initial,bb,sb,button,board,hole,result,events}=g
-  const replay={hand,ids,initial,bb,sb,button,board,hole,result,events,hideHoleUntilShowdown:true}
+  const g=s.game
+  if(gameSession(s)!==(s.session??0)||!archiveWorthy(g))return
   db.prepare(`INSERT INTO public_replays(session,hand,events,participants,game) VALUES(?,?,?,?,?)
-    ON CONFLICT(session,hand) DO UPDATE SET game=coalesce(public_replays.game,excluded.game)`)
-    .run(gameSession(s),hand,JSON.stringify(events),JSON.stringify(participants),JSON.stringify(replay))
-  db.prepare('DELETE FROM public_replays WHERE id NOT IN (SELECT id FROM public_replays ORDER BY id DESC LIMIT ?)')
-    .run(HISTORY_LIMIT+1)
+    ON CONFLICT(session,hand) DO UPDATE SET game=excluded.game`)
+    .run(gameSession(s),g.hand,JSON.stringify(g.events),JSON.stringify(handParticipants(s,g.ids)),JSON.stringify(replayGame(g)))
 }
 const human=id=>HUMAN.includes(id)
 function restoreStackCurves(s){
@@ -108,10 +128,25 @@ atomic(()=>{
   if(row.s.game?.result){
     recordHand(row.s)
     if(row.s.robotResetPending)applyRobotReset(row.s)
+    else planRobotSeats(row.s)
     if(!row.s.settledAt)row.s.due=nextDue(row.s,Date.now())
     else row.s.due=Math.min(row.s.due,row.s.settledAt+settlementDelay(row.s.game))
-  }
+  }else if(!row.s.game)planRobotSeats(row.s)
+  else if(row.s.game.clockwiseLobby)row.s.robotSeats??=row.s.game.ids
   restoreStackCurves(row.s)
+  if(db.prepare("INSERT OR IGNORE INTO app_meta VALUES('lobby-selective-replays-v1','1')").run().changes){
+    const remove=db.prepare('DELETE FROM public_replays WHERE id=?')
+    const update=db.prepare('UPDATE public_replays SET game=? WHERE id=?')
+    for(const {id,game} of db.prepare('SELECT id,game FROM public_replays').all()){
+      const replay=game&&JSON.parse(game)
+      if(!replay||!archiveWorthy(replay)){remove.run(id);continue}
+      if(replay.hideHoleUntilShowdown){
+        delete replay.hideHoleUntilShowdown
+        update.run(JSON.stringify(replay),id)
+      }
+    }
+  }
+  row.s.robotHands??=0
   const now=Date.now()
   if(row.s.game&&!row.s.game.result&&human(row.s.game.ids[row.s.game.turn])&&
     (row.s.due<=now||row.s.readyAt>now))row.s.due=now+lobbyTurnSeconds()*1000
@@ -119,14 +154,6 @@ atomic(()=>{
   write(row)
 })
 const hash=key=>key?digest(key):null
-function nickname(value){
-  if(value===undefined)return undefined
-  if(typeof value!=='string')throw Error('昵称格式无效')
-  const name=value.trim().normalize('NFC')
-  if([...name].length>12||/[\p{C}]/u.test(name))throw Error('昵称最多 12 个字符，不允许控制字符')
-  if(!name)throw Error('请输入昵称')
-  return name
-}
 const identity=o=>({name:o.name||'玩家',tag:playerTag(o.key)})
 const occupant=(key,browser,seen)=>({key,browser,seen,name:lobbyPlayer(key).nickname,missedHands:0})
 const seatOf=(arr,key,browser)=>key?arr.findIndex(o=>o?.key===key&&(browser===undefined||o.browser===browser)):-1
@@ -136,7 +163,7 @@ function keepingSeat(s,i){
   const active=s.active[i],owner=s.owners[i]
   return Boolean(active&&owner&&!active.released&&active.key===owner.key&&active.browser===owner.browser)
 }
-function humanWait(s){return Boolean(s.game?.result&&s.active.some((_,i)=>keepingSeat(s,i)))}
+function humanWait(s){return Boolean((s.game?.result||s.carryAfterReset)&&s.active.some((_,i)=>keepingSeat(s,i)))}
 function settlementDelay(game){
   if(!game.ids.some(human))return 3_000
   return game.result.showdown?6_000:2_000
@@ -144,6 +171,7 @@ function settlementDelay(game){
 function nextDue(s,now){
   const g=s.game
   s.settledAt=g?.result?now:null
+  if(!g)return s.due
   if(g.result)return now+settlementDelay(g)
   if(human(g.ids[g.turn]))return now+lobbyTurnSeconds()*1000
   const hasHuman=s.active.some(player=>player&&!player.released)
@@ -158,21 +186,34 @@ function nextLobbySeat(s,funds=lobbyBotFunds()){
 function bankrollOrder(slots,funds){
   return slots.filter(id=>Object.hasOwn(funds,id)).sort((a,b)=>funds[b].balance-funds[a].balance)
 }
-function clockwiseRobotSeats(slots,ranked){
-  if(ranked.length!==BASE.length)return null
-  const bottom=slots.indexOf(ranked.at(-1))
-  const seats=slots.map((_,i)=>slots[(bottom+i)%slots.length])
-  const leader=seats.indexOf(ranked[0])
-  seats[leader]=seats[3]
-  seats[3]=ranked[0]
-  return seats
+function planRobotSeats(s,funds=lobbyBotFunds(),shuffle=false){
+  const ranked=bankrollOrder(s.slots,funds)
+  if(ranked.length!==BASE.length){
+    delete s.robotSeats
+    return null
+  }
+  const bottom=ranked.at(-1)
+  const previous=s.robotSeats??(s.game?.clockwiseLobby&&gameSession(s)===(s.session??0)?s.game.ids:null)
+  if(previous&&!shuffle&&previous[0]===bottom)return s.robotSeats=previous
+  if(previous&&s.game?.clockwiseLobby&&gameSession(s)===(s.session??0))s.robotShufflePending=true
+  const middle=s.slots.filter(id=>id!==bottom)
+  const prior=previous?.filter(id=>id!==bottom)
+  do {
+    for(let i=middle.length-1;i>0;i--){
+      const j=randomInt(i+1)
+      ;[middle[i],middle[j]]=[middle[j],middle[i]]
+    }
+  } while(prior&&middle.every((id,i)=>id===prior[i]))
+  s.robotSeats=[bottom,...middle]
+  return s.robotSeats
 }
-function resetRobotDealer(s,seats){
-  return !s.game?.clockwiseLobby||gameSession(s)!==(s.session??0)||seats.some((id,i)=>id!==s.game.ids[i])
+function resetRobotDealer(s){
+  return !s.game?.clockwiseLobby||gameSession(s)!==(s.session??0)||Boolean(s.robotShufflePending)
 }
 function settle(s,now){
   const g=s.game
   settleLobbyBots(g)
+  opponentMemory.settle('lobby',gameSession(s),g,handParticipants(s,g.ids))
   for(const [i,id] of g.ids.entries())if(human(id)){
     const slot=HUMAN.indexOf(id),player=s.active[slot].key
     settleLobbyPlayer(player,g.stacks[i]-g.initial[i])
@@ -188,21 +229,27 @@ function settle(s,now){
     }
   }
   recordHand(s)
-  if(s.robotResetPending)applyRobotReset(s)
+  if(s.deletePlayersPending)clearPublicPlayers(s)
+  if(s.robotResetPending)applyRobotReset(s,now)
+  else{
+    if(g.clockwiseLobby)s.robotHands=(s.robotHands??0)+1
+    const shuffle=g.clockwiseLobby&&s.robotHands%robotShuffleInterval===0
+    if(shuffle)s.robotShufflePending=true
+    planRobotSeats(s,lobbyBotFunds(),shuffle)
+  }
 }
 function start(s,now){
   s.owners=s.owners.map((o,i)=>o&&(keepingSeat(s,i)||now-o.seen<lease)?o:null)
-  const old=s.game, oldSlots=s.slots, oldOwners=s.active
+  const old=s.game??s.carryAfterReset, oldSlots=s.slots, oldOwners=s.active
   s.active=s.owners.map(o=>o?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
   const resetStacks=s.active.some(player=>player&&!oldOwners.some(owner=>owner?.key===player.key&&!owner.released))
   const robotProfitReached=old?.result&&!s.active.some(Boolean)&&old.ids.every(id=>!human(id))&&
     old.ids.some((id,i)=>old.stacks[i]>=robotBuyInProfitTarget&&lobbyStackProfit(id,old.stacks[i])>=robotBuyInProfitTarget)
-  const resetRobotStacks=gameSession(s)!==(s.session??0)||robotProfitReached
+  const resetRobotStacks=Boolean(s.carryAfterReset)||gameSession(s)!==(s.session??0)||robotProfitReached
+  delete s.carryAfterReset
   const pool=lobbyBotFunds()
   s.slots=BASE.map((base,slot)=>s.active[slot]?HUMAN[slot]:base)
   const pure=!s.active.some(Boolean)
-  const beforeRefill=pure&&s.slots.some(id=>pool[id].balance===0)?
-    clockwiseRobotSeats(s.slots,bankrollOrder(s.slots,pool)):null
   const stacksBySlot=s.slots.map((id,slot)=>{
     const isHuman=human(id)
     const priorBalance=isHuman?lobbyPlayer(s.active[slot].key).balance:pool[id].balance
@@ -216,26 +263,21 @@ function start(s,now){
     if(!isHuman&&(!carry||chips!==old.stacks[i]))beginLobbyStackPeriod(id,chips)
     return chips
   })
-  const ids=pure?clockwiseRobotSeats(s.slots,bankrollOrder(s.slots,pool)):s.slots
+  const ids=planRobotSeats(s,pool)??s.slots
   const stacks=pure?ids.map(id=>stacksBySlot[s.slots.indexOf(id)]):stacksBySlot
   const lastSlot=old?oldSlots.indexOf(old.ids[old.button]):-1
   const button=pure?
-    (resetRobotDealer(s,ids)||(beforeRefill&&resetRobotDealer(s,beforeRefill))?0:(old.button+1)%ids.length):
+    (resetRobotDealer(s)?0:(old.button+1)%ids.length):
     (lastSlot+1)%ids.length
+  delete s.robotShufflePending
   s.game=deal({...settings,ids,stacks,button,hand:++s.hand})
   if(pure)s.game.clockwiseLobby=true
   s.game.session=s.session??0
   s.game.strategyEngine=strategyEngine
   s.game.adaptive=strategyMemoryEnabled()
   s.game.strategies=handStrategies(ids,botStyles(),s.game.adaptive)
-  if(s.game.adaptive){
-    s.game.tendencies=Object.fromEntries(ids.flatMap((id,slot)=>{
-      const stats=human(id)?playerStats('lobby-human',0,s.active[slot].key):playerStats('lobby-bot',0,id)
-      if(!stats)return []
-      const tendency=opponentTendency(stats.hands,stats.vpip,stats.facedRaise,stats.foldedToRaise)
-      return tendency?[[id,tendency]]:[]
-    }))
-  }
+  s.game.opponentEpochs=opponentMemory.currentEpochs()
+  if(s.game.adaptive)s.game.tendencies=opponentMemory.tendencies(ids,handParticipants(s,ids),s.game.opponentEpochs)
   if(s.game.result)settle(s,now)
   s.due=nextDue(s,now)
 }
@@ -247,38 +289,39 @@ function snapshot(row,key,browser){
     const p=identity(s.active[i]);roster[HUMAN[i]]={icon:'👤',name:p.name,tag:p.tag,style:'公共桌真人'}
   }
   const member=key?lobbyPlayer(key):null,funds=lobbyBotFunds(),available=nextLobbySeat(s,funds)
-  const ranked=bankrollOrder(s.slots,funds),robotSeats=clockwiseRobotSeats(s.slots,ranked)
+  const ranked=bankrollOrder(s.slots,funds),robotSeats=s.robotSeats??null
   const bankrollLeader=ranked[0]??null,bankrollLast=ranked.at(-1)??null
-  const paused=pausedRemaining!==null,now=Date.now(),waiting=humanWait(s),checking=pendingSeatCheck(s)
-  const replayId=s.game?.result?db.prepare('SELECT id FROM public_replays WHERE session=? AND hand=?').get(gameSession(s),s.game.hand)?.id:null
+  const now=Date.now(),waiting=humanWait(s),checking=pendingSeatCheck(s)
+  const replayAvailable=Boolean(s.game?.result&&gameSession(s)===(s.session??0))
+  const replayId=replayAvailable?db.prepare('SELECT id FROM public_replays WHERE session=? AND hand=?').get(gameSession(s),s.game.hand)?.id:null
   const game=visible(s.game,observer,true)
   if(game)delete game.tendencies
-  const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s,robotSeats)&&
+  const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s)&&
     !s.owners.some(owner=>owner&&now-owner.seen<lease)&&robotSeats.every(id=>funds[id].balance>0)?robotSeats[0]:null
   return {mode:'public',tableNumber:1,session:s.session??0,hand:s.hand,revision:row.version,
-    settings:{...settings,adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:!paused,paused,canPause:active>=0,notice:'',
+    settings:{...settings,adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:true,notice:'',
     bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,
-    canNext:!paused&&!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,seatChecksPending:checking,
+    canNext:!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,replayAvailable,seatChecksPending:checking,
     seatCheck:reserved>=0&&s.owners[reserved].checkUntil?{deadline:s.owners[reserved].checkUntil}:null,
     viewerIdentity:member?identity({key,name:member.nickname}):null,
     game,publicSlots:s.slots.map((id,i)=>({id,available:i===available,pending:!!s.owners[i]&&s.owners[i].key!==s.active[i]?.key,
       leaving:!!s.active[i]&&!keepingSeat(s,i),
       pendingIdentity:s.owners[i]&&s.owners[i].key!==s.active[i]?.key?identity(s.owners[i]):null})),
-    viewerSlot:active>=0?active:reserved,joined:active>=0,reserved:reserved>=0,deadline:paused?null:s.due,serverNow:Date.now()}
+    viewerSlot:active>=0?active:reserved,joined:active>=0,reserved:reserved>=0,deadline:s.due,serverNow:Date.now()}
 }
-export function publicHistory(){
-  const s=read().s
-  return db.prepare('SELECT id,session,hand FROM public_replays WHERE session<>? OR hand<>? ORDER BY id DESC LIMIT ?')
-    .all(gameSession(s),s.game?.hand??0,HISTORY_LIMIT)
+export function publicHistory(before=Number.MAX_SAFE_INTEGER){
+  const rows=db.prepare('SELECT id,session,hand FROM public_replays WHERE id<? ORDER BY id DESC LIMIT ?')
+    .all(before,replayPageSize+1)
+  return {hands:rows.slice(0,replayPageSize),nextBefore:rows.length>replayPageSize?rows[replayPageSize-1].id:null}
 }
 export function publicReplay(id){
   const s=read().s
-  const row=id===null?(s.game?.result&&db.prepare('SELECT * FROM public_replays WHERE session=? AND hand=?').get(gameSession(s),s.game.hand)):
-    db.prepare('SELECT * FROM public_replays WHERE id=?').get(id)
-  if(!row)return null
-  const labels=JSON.parse(row.participants).map(player=>typeof player==='string'?profiles[player].icon:player===null?'玩家':lobbyPlayer(player)?.nickname??'玩家')
-  const game=row.game?JSON.parse(row.game):{hand:row.hand,legacy:true,events:JSON.parse(row.events)}
-  return {game,labels,session:row.session}
+  const current=id===null&&s.game?.result&&gameSession(s)===(s.session??0)
+  const archived=id===null?null:db.prepare('SELECT * FROM public_replays WHERE id=?').get(id)
+  if(!current&&!archived)return null
+  const participants=current?handParticipants(s,s.game.ids):JSON.parse(archived.participants)
+  const labels=participants.map(player=>typeof player==='string'?profiles[player].icon:player===null?'玩家':lobbyPlayer(player)?.nickname??'玩家')
+  return {game:current?replayGame(s.game):JSON.parse(archived.game),labels,session:current?gameSession(s):archived.session}
 }
 export function lobbyPlayerStatus(){
   const {active,owners}=read().s,status=new Map()
@@ -306,31 +349,15 @@ export function publicGet(secret){
     return snapshot(row,key,browser)
   })
 }
-function pausePublic(secret,paused){
-  const change=atomic(()=>{
-    const row=read(),browser=hash(secret),key=lobbyDevice(browser),now=Date.now()
-    if(activeSeat(row.s,key,browser)<0)throw Object.assign(Error('请先落座'),{status:403})
-    if(typeof paused!=='boolean')throw Error('暂停状态无效')
-    if(paused===(pausedRemaining!==null))return {row,key,browser,remaining:pausedRemaining}
-    if(!paused){
-      const due=now+pausedRemaining
-      if(row.s.game?.result)row.s.settledAt+=due-row.s.due
-      row.s.due=due
-    }
-    write(row)
-    return {row,key,browser,remaining:paused?Math.max(0,row.s.due-now):null}
-  })
-  pausedRemaining=change.remaining
-  return snapshot(change.row,change.key,change.browser)
-}
 export function publicAction(secret,input){
-  if(input.action==='pause')return pausePublic(secret,input.paused)
+  if(input.action==='pause')throw Object.assign(Error('大厅牌局持续运行'),{status:403})
   return atomic(()=>{
   const row=read(),s=row.s,browser=hash(secret),now=Date.now()
   if(!browser)throw Error('请刷新大厅')
   let key=lobbyDevice(browser)
   if(input.action==='join'||input.action==='nickname'){
-    const name=nickname(input.name)
+    if(s.deletePlayersPending)throw Object.assign(Error('大厅正在清理真人账号，请等本手结束'),{status:409})
+    const name=lobbyNickname(input.name)
     if(name!==undefined){
       const prior=key
       key=claimLobbyPlayer(browser,name)
@@ -373,15 +400,14 @@ export function publicAction(secret,input){
     if(input.action==='start'){
       // An automatic deal or another player may already have opened the requested hand.
       const outdated=input.afterHand===undefined?input.revision!==row.version:
-        input.afterHand!==g?.hand||input.afterSession!==gameSession(s)
+        input.afterHand!==(g?.hand??null)||input.afterSession!==gameSession(s)
       if(outdated)return snapshot(row,key,browser)
-      if(!g?.result||active<0||!keepingSeat(s,active))throw Object.assign(Error('只有已上桌的真人可开启下一手'),{status:403})
-      if(pausedRemaining!==null||pendingSeatCheck(s))return snapshot(row,key,browser)
+      if(!(g?.result||s.carryAfterReset)||active<0||!keepingSeat(s,active))throw Object.assign(Error('只有已上桌的真人可开启下一手'),{status:403})
+      if(pendingSeatCheck(s))return snapshot(row,key,browser)
       s.owners[active].seen=now
       start(s,now)
     }else{
-      if(pausedRemaining!==null)throw Error('大厅牌局已暂停')
-      if(input.revision!==row.version)throw Object.assign(Error('牌局已更新，请重试'),{status:409})
+        if(input.revision!==row.version)throw Object.assign(Error('牌局已更新，请重试'),{status:409})
       if(!g||g.result||active<0||g.ids[g.turn]!==HUMAN[active]||now>=s.due||!valid(legal(g),input))throw Error('当前动作不可用或已超时')
       play(g,input,'human');if(g.result)settle(s,now);s.due=nextDue(s,now)
       if(reserved>=0)s.owners[reserved].seen=now
@@ -394,7 +420,7 @@ export function publicTick(now=Date.now()){
   return atomic(()=>{
     const row=read(),s=row.s
     const expired=expireSeatChecks(s,now)
-    if(pausedRemaining!==null||pendingSeatCheck(s)||s.due>now){
+    if(pendingSeatCheck(s)||s.due>now){
       if(expired)write(row)
       return
     }
@@ -402,24 +428,67 @@ export function publicTick(now=Date.now()){
     else{
       const g=s.game,id=g.ids[g.turn]
       if(human(id))play(g,{action:'fold'},'timeout')
-      else play(g,timedLocalMove(g,visible(g,g.turn),Math.random,
-        {table:'lobby:'+gameSession(s),players:handParticipants(s,g.ids)}),'local')
+      else{
+        const session=gameSession(s), players=handParticipants(s,g.ids)
+        const offset=g.events.length
+        let strategy
+        const move=timedLocalMove(g,visible(g,g.turn),Math.random,{
+          table:'lobby',session,players,
+          profile:()=>opponentMemory.decision(g,players,id),
+          record:report=>{strategy=report}
+        })
+        play(g,move,'local')
+        if(strategy){
+          g.events[offset].strategy=strategy
+          opponentMemory.recordDecision('lobby',id,strategy)
+        }
+      }
       if(g.result)settle(s,now)
       s.due=nextDue(s,now)
     }
     write(row)
   })
 }
-export function removePublicPlayer(id){
-  const row=read(),s=row.s,active=seatOf(s.active,id),reserved=seatOf(s.owners,id)
-  if(active>=0&&s.game&&!s.game.result)throw Error('该玩家正在对局，请先离座并等本手结束')
-  if(reserved>=0)s.owners[reserved]=null
-  if(active>=0){s.active[active]=null;s.slots[active]=null}
-  const records=db.prepare('SELECT id,participants FROM public_replays').all()
-  for(const record of records){
-    const players=JSON.parse(record.participants)
-    if(players.includes(id))db.prepare('UPDATE public_replays SET participants=? WHERE id=?')
-      .run(JSON.stringify(players.map(player=>player===id?null:player)),record.id)
-  }
+function detachPlayers(s,ids){
+  if(!ids.length)return
+  const removing=new Set(ids)
+  s.owners=s.owners.map(player=>removing.has(player?.key)?null:player)
+  s.active=s.active.map((player,i)=>{
+    if(!removing.has(player?.key))return player
+    s.slots[i]=null
+    if(s.game?.tendencies)delete s.game.tendencies[HUMAN[i]]
+    return null
+  })
+  opponentMemory.forgetHumans(ids)
+  const list=JSON.stringify(ids)
+  db.prepare(`UPDATE public_replays SET participants=(SELECT json_group_array(
+    CASE WHEN type='integer' AND value IN (SELECT value FROM json_each(?)) THEN NULL ELSE value END)
+    FROM json_each(public_replays.participants))
+    WHERE EXISTS(SELECT 1 FROM json_each(public_replays.participants)
+      WHERE type='integer' AND value IN (SELECT value FROM json_each(?)))`).run(list,list)
+}
+
+function clearPublicPlayers(s){
+  const ids=db.prepare('SELECT id FROM lobby_players WHERE id<>?').all(PRIVATE_PLAYER_ID).map(row=>row.id)
+  detachPlayers(s,ids)
+  db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player<>?").run(String(PRIVATE_PLAYER_ID))
+  db.prepare('DELETE FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  delete s.deletePlayersPending
+}
+export function lobbyDeletePlayersPending(){return Boolean(read().s.deletePlayersPending)}
+export function requestDeletePublicPlayers(){
+  return atomic(()=>{
+    const row=read(),s=row.s
+    if(s.game&&!s.game.result&&s.active.some(player=>player&&player.key!==PRIVATE_PLAYER_ID))s.deletePlayersPending=true
+    else clearPublicPlayers(s)
+    write(row)
+  })
+}
+
+export function removePublicPlayer(id,{ownerReset=false}={}){
+  if(id===PRIVATE_PLAYER_ID&&!ownerReset)throw Error('闲 #0001 是私人桌固定账号，只能重置')
+  const row=read(),s=row.s
+  if(seatOf(s.active,id)>=0&&s.game&&!s.game.result)throw Error('该玩家正在大厅对局，请等本手结束')
+  detachPlayers(s,[id])
   write(row)
 }

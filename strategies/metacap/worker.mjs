@@ -11,11 +11,11 @@ const bridge=fileURLToPath(new URL('./bridge.py',import.meta.url))
 const codes={fold:1,check:2,call:3,raise:4,all_in:5}
 let pending, child, retry
 
-function finish(shared,result){
+function finish(shared,result,code=0){
   const flags=new Int32Array(shared,0,2)
   if(Atomics.load(flags,0)!==0)return
   new DataView(shared).setFloat64(8,result?.amount??NaN,true)
-  Atomics.store(flags,1,codes[result?.action]??0)
+  Atomics.store(flags,1,codes[result?.action]??code)
   Atomics.compareExchange(flags,0,0,1)
   Atomics.notify(flags,0)
 }
@@ -54,7 +54,7 @@ function launch() {
 launch()
 parentPort.on('message',({request,shared})=>{
   if(!child||pending||Atomics.load(readiness,0)!==1){
-    finish(shared)
+    finish(shared,null,pending?-1:-2)
     return
   }
   const proc=child

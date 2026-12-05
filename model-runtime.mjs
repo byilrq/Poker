@@ -15,7 +15,8 @@ CREATE INDEX IF NOT EXISTS model_calls_room_model ON model_calls(room,provider,m
 
 const dayStart=now=>Math.floor(now/86400000)*86400000
 function dailyLimit(provider) {
-  const value=Number(process.env[provider==='cloudflare'?'CF_DAILY_LIMIT':'OPENAI_DAILY_LIMIT']??200)
+  if(provider==='cloudflare')return null
+  const value=Number(process.env.OPENAI_DAILY_LIMIT??200)
   return Number.isSafeInteger(value)&&value>=0?Math.min(10000,value):200
 }
 function globalCount(provider,today) {
@@ -25,11 +26,16 @@ function lastResult(room,provider,model){
   return db.prepare(`SELECT outcome,started FROM model_calls WHERE room=? AND provider=? AND model=?
     AND outcome<>'pending' ORDER BY id DESC LIMIT 1`).get(room,provider,model)
 }
+function serverCredentialsEnabled(){return Boolean(process.env.ARENA_PASSWORD||process.env.POKER_PRIVATE_ROUTE==='1')}
+function reachedDailyLimit(provider,today){
+  const limit=dailyLimit(provider)
+  return limit!==null&&globalCount(provider,today)>=limit
+}
 export function modelReady(room,{provider,model}) {
   if(provider==='local')return false
   const configured=(provider==='cloudflare'&&cloudflareSaved(room))||providers()[provider]
   const today=dayStart(Date.now())
-  return Boolean(configured&&lastResult(room,provider,model)?.outcome==='ok'&&globalCount(provider,today)<dailyLimit(provider))
+  return Boolean(configured&&lastResult(room,provider,model)?.outcome==='ok'&&!reachedDailyLimit(provider,today))
 }
 export function modelStatus(room,provider,now=Date.now()) {
   const today=dayStart(now)
@@ -41,7 +47,7 @@ export function modelStatus(room,provider,now=Date.now()) {
     coalesce(sum(output_tokens),0) AS outputTokens
     FROM model_calls WHERE room=? AND provider=? AND started>=? AND hand IS NOT NULL`).get(room,provider,today)
   const saved=provider==='cloudflare'&&cloudflareSaved(room)
-  return {...overview,saved,configured:saved||providers()[provider],protected:saved||Boolean(process.env.ARENA_PASSWORD||process.env.PRIVATE_PIN_PROTECTED),
+  return {...overview,saved,configured:saved||providers()[provider],protected:saved||serverCredentialsEnabled(),
     dailyLimit:dailyLimit(provider),usedToday:globalCount(provider,today)}
 }
 export async function runModel(room,context,request) {
@@ -52,7 +58,7 @@ export async function runModel(room,context,request) {
     catch{throw new ModelError('credentials_unreadable')}
   }
   if(!providers(credentials)[provider])throw new ModelError('credentials')
-  if(!credentials&&!process.env.ARENA_PASSWORD&&!process.env.PRIVATE_PIN_PROTECTED)throw new ModelError('protection')
+  if(!credentials&&!serverCredentialsEnabled())throw new ModelError('protection')
   const started=Date.now(),today=dayStart(started)
   if(hand!=null){
     const last=lastResult(room,provider,model)
@@ -61,7 +67,7 @@ export async function runModel(room,context,request) {
   }
   // Reserve before networking so concurrent rooms and restarts share the limit.
   const id=atomic(()=>{
-    if(globalCount(provider,today)>=dailyLimit(provider))throw new ModelError('daily_limit')
+    if(reachedDailyLimit(provider,today))throw new ModelError('daily_limit')
     const runs=db.prepare(`SELECT count(*) n FROM model_calls
       WHERE room=? AND provider=? AND hand IS ? AND started>=?`).get(room,provider,hand??null,hand==null?today:0).n
     if(runs>=(hand==null?20:context.cloudPerHand??2))throw new ModelError(hand==null?'probe_limit':'hand_limit')

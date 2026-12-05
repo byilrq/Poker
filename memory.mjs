@@ -23,7 +23,9 @@ export function observeHand(state,game) {
   const records=rooms[format]??={}
   const {entered,faced}=preflopObservations(game.events)
   game.ids.forEach((id,seat)=>{
-    const r=records[id]??={hands:0,entered:0,faced:0,folded:0}
+    const epoch=game.opponentEpochs?.[id]??0
+    if((records[id]?.epoch??0)!==epoch)delete records[id]
+    const r=records[id]??={hands:0,entered:0,faced:0,folded:0,epoch}
     if(r.hands>=limit) {
       r.hands=Math.floor(r.hands/2)
       r.entered=Math.floor(r.entered/2)
@@ -50,8 +52,8 @@ export function opponentTendency(hands,entered,faced,folded) {
   return result
 }
 
-export function rememberedOpponents(state,size,watch) {
+export function rememberedOpponents(state,size,watch,epochs={}) {
   const records=state.memory?.[key(size,watch)]||{}
-  const results=Object.entries(records).map(([id,r])=>[id,opponentTendency(r.hands,r.entered,r.faced,r.folded)])
+  const results=Object.entries(records).filter(([id,r])=>(r.epoch??0)===(epochs[id]??0)).map(([id,r])=>[id,opponentTendency(r.hands,r.entered,r.faced,r.folded)])
   return Object.fromEntries(results.filter(([,result])=>result))
 }

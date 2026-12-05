@@ -1,16 +1,19 @@
 import { profiles, deal, bots } from './poker.mjs'
 import { handStrategies, strategyEngine } from './bot-strategies.mjs'
-import { capital, journal, BUY_IN, RESET_FUNDS, botFunds, reserveBots, privateKey, setBotFunds, resetBotFunds, syncFunds, botStyles, setBotStyles, strategyMemoryEnabled, setStrategyMemory } from './storage.mjs'
-import { rememberedOpponents } from './memory.mjs'
+import { capital, journal, BUY_IN, RESET_FUNDS, botFunds, reserveBots, privateKey, PRIVATE_PLAYER_ID, privateParticipants, setBotFunds, resetBotFunds, syncFunds, botStyles, setBotStyles, opponentMemory, strategyMemoryEnabled, setStrategyMemory } from './storage.mjs'
+import { botStylePresets } from './strategies/profiles.mjs'
 
 export const buyin=()=>BUY_IN
-const tableSizes=[2,3,4,5,6]
+const tableSizes=[2,4,6]
+export const privateSettings=c=>({...c,watch:false,seats:tableSizes.find(size=>size>=c.seats)??6})
 function integer(value,min,max,label) {
   if(!Number.isSafeInteger(value)||value<min||value>max) throw Error(label+'超出范围')
 }
 export function validate(c) {
-  if(!c||!tableSizes.includes(c.seats)||typeof c.watch!=='boolean') throw Error('座位设置无效')
+  if(!c||!tableSizes.includes(c.seats)||(c.watch!==undefined&&c.watch!==false)) throw Error('座位设置无效')
   if(c.adaptive!==undefined&&typeof c.adaptive!=='boolean')throw Error('对手记忆选项无效')
+  const trainingEnabled=c.trainingEnabled??false, trainingStyle=c.trainingStyle??'balanced'
+  if(typeof trainingEnabled!=='boolean'||typeof trainingStyle!=='string'||!Object.hasOwn(botStylePresets,trainingStyle))throw Error('辅助模式设置无效')
   integer(c.sb,1,10000,'小盲'); integer(c.bb,c.sb+1,100000,'大盲'); integer(c.depth,2,10000,'买入 BB')
   integer(c.timeout,1,20,'超时秒数')
   const cloudPerHand=c.cloudPerHand??2
@@ -18,15 +21,17 @@ export function validate(c) {
   if(!['local','cloudflare','openai'].includes(c.provider)) throw Error('鸮策略无效')
   if(typeof c.model!=='string'||c.model.length>160||!c.model.trim()) throw Error('模型名无效')
   if(!Array.isArray(c.lineup)||c.lineup.length!==6||new Set(c.lineup).size!==6||c.lineup.some(id=>!bots.includes(id))) throw Error('机器人名单无效')
-  return {seats:c.seats,watch:c.watch,sb:c.sb,bb:c.bb,depth:100,lineup:c.lineup,provider:c.provider,model:c.model.trim(),timeout:c.timeout,cloudPerHand}
+  return {seats:c.seats,watch:false,sb:c.sb,bb:c.bb,depth:100,lineup:c.lineup,provider:c.provider,model:c.model.trim(),timeout:c.timeout,cloudPerHand,trainingEnabled,trainingStyle}
 }
 export function begin(room,s) {
-  const c=s.settings, old=s.game
+  const c=privateSettings(s.settings), old=s.game
+  s.settings=c
   if(old&&!old.result) throw Error('当前手牌尚未结束')
   const pool=botFunds()
   // Depleted or temporarily fully reserved animals sit out; later hands can bring them back.
   const candidates=c.lineup.filter(id=>pool[id].available>0)
-  const ids=c.watch?candidates.slice(0,c.seats):['hero',...candidates.slice(0,c.seats-1)]
+  const seats=tableSizes.filter(size=>size<=c.seats&&size<=candidates.length+1).at(-1)
+  const ids=seats?['hero',...candidates.slice(0,seats-1)]:[]
   if(ids.length<2){s.running=false;s.notice='可用机器人不足，请在设置中重置已破产的机器人。';return}
   const entering=s.newTable||!old
   const joining=ids.map(id=>entering||!old.ids.includes(id)||!old.stacks[old.ids.indexOf(id)]||s.reseat?.includes(id))
@@ -48,14 +53,16 @@ export function begin(room,s) {
   s.game.strategyEngine=strategyEngine
   s.game.adaptive=strategyMemoryEnabled()
   s.game.strategies=handStrategies(ids,botStyles(),s.game.adaptive)
+  s.game.opponentEpochs=opponentMemory.currentEpochs()
+  s.game.privatePlayer=PRIVATE_PLAYER_ID
   s.game.cloudPerHand=c.cloudPerHand??2
-  if(s.game.adaptive)s.game.tendencies=rememberedOpponents(s,ids.length,c.watch)
+  if(s.game.adaptive)s.game.tendencies=opponentMemory.tendencies(ids,privateParticipants(s.game),s.game.opponentEpochs)
   reserveBots(privateKey(room),s.game)
   ids.forEach((id,i)=>{if(joining[i])capital(room,s,id,'buyin',stacks[i])})
   s.reseat=[]
   s.newTable=false
   s.notice=''
-  journal(room,s,0)
+  journal(room,s)
 }
 export function config(room,s,req) {
   if((s.cfgVersion||0)!==req.cfgVersion) throw Error('设置已经更新，请重新打开')
@@ -88,7 +95,7 @@ export function reset(room,s,id,version) {
   if(version!==(s.cfgVersion||0)) throw Error('设置已变动，请刷新')
   if(id!=='all'&&!bots.includes(id)) throw Error('请选择要重置的机器人')
   syncFunds(s)
-  const targets=id==='all'?Object.keys(s.players):[id]
+  const targets=id==='all'?bots:[id]
   for(const player of targets){
     const p=s.players[player]
     if(bots.includes(player))resetBotFunds(player)
@@ -103,7 +110,6 @@ export function reset(room,s,id,version) {
 export function dueAt(s) {
   const g=s.game
   if(g&&!g.result && g.ids[g.turn]!=='hero') return Date.now()+750
-  if(s.running && g?.result && s.settings.watch) return Date.now()+2200
   return null
 }
 

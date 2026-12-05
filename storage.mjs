@@ -3,8 +3,8 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes, createHash } from 'node:crypto'
 import { profiles, bots } from './poker.mjs'
-import { observeHand } from './memory.mjs'
-import { handStats } from './poker-stats.mjs'
+import { createOpponentMemory } from './opponent-memory.mjs'
+import { archiveWorthy, handStats } from './poker-stats.mjs'
 import { botStylePresets, defaultBotStyles } from './strategies/profiles.mjs'
 
 export const folder=process.env.ARENA_DATA || 'data'
@@ -31,7 +31,7 @@ export function atomic(fn) {
 }
 export const token=()=>randomBytes(24).toString('hex')
 export const digest=value=>createHash('sha256').update(value).digest('hex')
-export const defaults={seats:3,watch:false,sb:10,bb:20,depth:100,lineup:['owl',...bots.filter(b=>b!=='owl')],provider:'local',model:'@cf/meta/llama-3.3-70b-instruct-fp8-fast',timeout:15,cloudPerHand:2}
+export const defaults={seats:4,watch:false,sb:10,bb:20,depth:100,lineup:['owl',...bots.filter(b=>b!=='owl')],provider:'local',model:'@cf/meta/llama-3.3-70b-instruct-fp8-fast',timeout:15,cloudPerHand:2,trainingEnabled:false,trainingStyle:'balanced'}
 export function initial() {
   return {settings:structuredClone(defaults),players:Object.fromEntries(Object.keys(profiles).map(id=>[id,{balance:20000,epoch:1,hands:0,vpip:0,pfr:0,profit:0,netBB:0}])), game:null,hand:0,running:false,newTable:true,notice:''}
 }
@@ -53,9 +53,17 @@ CREATE TABLE IF NOT EXISTS poker_stats(scope TEXT NOT NULL,room INTEGER NOT NULL
   PRIMARY KEY(scope,room,player));`)
 export const PRIVATE_LIMIT=1
 export const PRIVATE_TABLE_NUMBER=6
+export const PRIVATE_PLAYER_ID=1
 export const BUY_IN=2000
 export const RESET_FUNDS=1_000_000
-export const HISTORY_LIMIT=100
+const replayPageSize=20
+db.exec(`CREATE TABLE IF NOT EXISTS lobby_opponent_memory(
+  scope TEXT NOT NULL, player TEXT NOT NULL, hands INTEGER NOT NULL, vpip INTEGER NOT NULL,
+  faced INTEGER NOT NULL, folded INTEGER NOT NULL, PRIMARY KEY(scope,player))`)
+
+if(!db.prepare('PRAGMA table_info(lobby_opponent_memory)').all().some(column=>column.name==='epoch'))
+  db.exec('ALTER TABLE lobby_opponent_memory ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0')
+
 export function playerStats(scope,room,id){
   const row=db.prepare('SELECT data FROM poker_stats WHERE scope=? AND room=? AND player=?').get(scope,room,String(id))
   return row?JSON.parse(row.data):null
@@ -74,6 +82,24 @@ atomic(()=>{
   }
   db.prepare("INSERT INTO app_meta VALUES('poker-stats-v1','1')").run()
 })
+atomic(()=>{
+  if(db.prepare("SELECT 1 FROM app_meta WHERE key='selective-replays-v1'").get())return
+  db.exec(`INSERT INTO lobby_opponent_memory(scope,player,hands,vpip,faced,folded)
+    SELECT scope,player,json_extract(data,'$.hands'),json_extract(data,'$.vpip'),
+      json_extract(data,'$.facedRaise'),json_extract(data,'$.foldedToRaise')
+      FROM poker_stats WHERE scope IN ('lobby-bot','lobby-human') AND room=0
+    ON CONFLICT(scope,player) DO NOTHING`)
+  const discard=[]
+  for(const {room,hand,data} of db.prepare('SELECT room,hand,data FROM hands').iterate()){
+    if(!archiveWorthy(JSON.parse(data)))discard.push([room,hand])
+  }
+  const deleteBookmark=db.prepare('DELETE FROM bookmarks WHERE room=? AND hand=?')
+  const deleteHand=db.prepare('DELETE FROM hands WHERE room=? AND hand=?')
+  for(const key of discard){deleteBookmark.run(...key);deleteHand.run(...key)}
+  db.exec(`DELETE FROM ledger WHERE NOT EXISTS(SELECT 1 FROM hands WHERE hands.room=ledger.room AND hands.hand=ledger.hand);
+    INSERT INTO app_meta VALUES('selective-replays-v1','1')`)
+})
+
 export function lobbyTurnSeconds(){
   return Number(db.prepare("SELECT value FROM app_meta WHERE key='lobby-turn-seconds'").get()?.value??20)
 }
@@ -94,11 +120,18 @@ export function botStyles(){
   const styles=JSON.parse(row.value)
   return Object.fromEntries(bots.map(id=>[id,styles[id]==='adaptive'?'balanced':styles[id]]))
 }
+export const opponentMemory=createOpponentMemory(db,folder)
+atomic(()=>{
+  opponentMemory.migrate(botStyles())
+  opponentMemory.migrateShared()
+})
+
 export function setBotStyles(styles){
   if(!styles||typeof styles!=='object'||Array.isArray(styles))throw Error('机器人牌风设置无效')
   const entries=Object.entries(styles)
   if(entries.length!==bots.length||entries.some(([id,style])=>!bots.includes(id)||typeof style!=='string'||!Object.hasOwn(botStylePresets,style)))
     throw Error('请为每只机器人选择有效的牌风')
+  opponentMemory.changeStyles(botStyles(),styles)
   db.prepare(`INSERT INTO app_meta VALUES('bot-styles',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(styles))
 }
 export function strategyMemoryEnabled(){
@@ -110,6 +143,8 @@ export function setStrategyMemory(enabled){
 }
 export const privateRow=()=>db.prepare('SELECT id,version,state,due FROM rooms WHERE archived=0 LIMIT 1').get()
 export const privateKey=id=>'private:'+id
+export const privateParticipants=game=>game.ids.map(id=>id==='hero'?
+  (game.privatePlayer===PRIVATE_PLAYER_ID?PRIVATE_PLAYER_ID:null):id)
 export function metaSecret(){db.prepare('INSERT OR IGNORE INTO app_meta VALUES(?,?)').run('private-session-secret',token());return db.prepare('SELECT value FROM app_meta WHERE key=?').get('private-session-secret').value}
 // Seed from the retained original private table (including any unfinished hand).
 atomic(()=>{
@@ -256,16 +291,17 @@ export function save(row,s,kind,data,due) {
   db.prepare('INSERT INTO audit(room,version,kind,data) VALUES(?,?,?,?)').run(row.id,v,kind,JSON.stringify(data))
   return v
 }
-export function journal(room,s,start) {
+export function journal(room,s) {
   const g=s.game
-  const add=db.prepare('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)')
-  for(let seq=start;seq<g.events.length;seq++) {
-    const e=g.events[seq]
-    add.run(room,g.hand,seq,g.ids[e.seat],e.action,e.amount,e.street,JSON.stringify(e))
+  if(!g.result)return
+  if(archiveWorthy(g)){
+    const {ids,initial,bb,sb,button,watch,board,hole,events,result,hand,stacks,fold}=g
+    const replay={ids,initial,bb,sb,button,watch,board,hole,events,result,hand,stacks,fold}
+    db.prepare('INSERT INTO hands VALUES(?,?,?)').run(room,g.hand,JSON.stringify(replay))
+    const add=db.prepare('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)')
+    g.events.forEach((e,seq)=>add.run(room,g.hand,seq,g.ids[e.seat],e.action,e.amount,e.street,JSON.stringify(e)))
   }
-  if(!g.result) return
-  db.prepare('INSERT INTO hands VALUES(?,?,?)').run(room,g.hand,JSON.stringify(g))
-  observeHand(s,g)
+  opponentMemory.settle(privateKey(room),0,g,privateParticipants(g))
   settleBots(privateKey(room),g)
   const shared=botFunds()
   const point=db.prepare('INSERT INTO points VALUES(?,?,?,?,?,?,?)')
@@ -283,15 +319,8 @@ export function finishedHand(room,hand) {
     LEFT JOIN bookmarks b ON b.room=h.room AND b.hand=h.hand WHERE h.room=? AND h.hand=?`).get(room,hand)
   return row && {game:JSON.parse(row.data),marked:Boolean(row.marked)}
 }
-export function recentHandLogs(room,before){
-  return db.prepare('SELECT hand FROM hands WHERE room=? AND hand<? ORDER BY hand DESC LIMIT ?')
-    .all(room,before,HISTORY_LIMIT).map(row=>{
-      return {hand:row.hand}
-    })
-}
-
 export function listHands(room,{before,player,starred}) {
-  const limit=20
+  const limit=replayPageSize
   const rows=db.prepare(`SELECT h.data,b.hand IS NOT NULL AS marked FROM hands h
     LEFT JOIN bookmarks b ON b.room=h.room AND b.hand=h.hand
     WHERE h.room=? AND h.hand<?
@@ -342,13 +371,30 @@ export function roomList(current) {
     (SELECT min(at) FROM audit WHERE room=r.id) AS created,
     (SELECT max(at) FROM audit WHERE room=r.id) AS updated,
     (SELECT count(*) FROM devices WHERE room=r.id)+1 AS devices,
-    (SELECT count(*) FROM hands WHERE room=r.id) AS completed
+    (SELECT count(DISTINCT hand) FROM points WHERE room=r.id) AS completed
     FROM rooms r WHERE r.archived=0 ORDER BY r.id`).all()
   return {count:rows.length,limit:PRIVATE_LIMIT,archived:db.prepare('SELECT count(*) n FROM rooms WHERE archived=1').get().n,rooms:rows.map(r=>{
     const s=JSON.parse(r.state)
     return {id:r.id,number:PRIVATE_TABLE_NUMBER,current:r.id===current,created:r.created,updated:r.updated,completed:r.completed,seats:s.settings.seats,watch:s.settings.watch,running:s.running,active:!!s.game&&!s.game.result}
   })}
 }
+export function resetPrivatePlayerData(row) {
+  const previous=JSON.parse(row.state), state=syncFunds(initial())
+  state.settings=previous.settings
+  state.cfgVersion=(previous.cfgVersion??0)+1
+  for(const table of ['bookmarks','ledger','points','capital','hands','audit']){
+    db.prepare('DELETE FROM '+table+' WHERE room=?').run(row.id)
+  }
+  db.prepare("DELETE FROM poker_stats WHERE scope='private' AND room=?").run(row.id)
+  db.prepare('DELETE FROM bot_reservations WHERE table_key=?').run(privateKey(row.id))
+  // Retire old model usage without reusing IDs or reopening the provider's daily quota.
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='model_calls'").get())
+    db.prepare('UPDATE model_calls SET room=-room WHERE room=?').run(row.id)
+  opponentMemory.removeTable(privateKey(row.id))
+  for(const player of Object.keys(state.players))capital(row.id,state,player,'opening',state.players[player].balance)
+  save(row,state,'reset-owner',{},null)
+}
+
 export function removeRoom(id) {
   if(!db.prepare('SELECT 1 FROM rooms WHERE id=? AND archived=0').get(id))throw Error('私人桌不存在或已删除')
   // Child bookmarks reference hands; remove all dependent data first.
@@ -356,5 +402,6 @@ export function removeRoom(id) {
     db.prepare('DELETE FROM '+table+' WHERE room=?').run(id)
   db.prepare("DELETE FROM poker_stats WHERE scope='private' AND room=?").run(id)
   db.prepare('DELETE FROM bot_reservations WHERE table_key=?').run(privateKey(id))
+  opponentMemory.removeTable(privateKey(id))
   db.prepare('DELETE FROM rooms WHERE id=?').run(id)
 }

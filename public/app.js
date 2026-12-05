@@ -6,14 +6,13 @@ const stages=['翻牌前','翻牌','转牌','河牌']
 const labels={sb:'小盲',bb:'大盲',fold:'弃牌',call:'跟注',raise:'加注至',check:'过牌',refund:'退回',award:'分池'}
 const suits={s:'♠',h:'♥',d:'♦',c:'♣'}
 const defaultCloudflareModel='@cf/meta/llama-3.3-70b-instruct-fp8-fast'
-const modelReasons={credentials:'尚未配置云端凭据',credentials_unreadable:'凭据无法读取，请重新保存',protection:'需要配置本桌凭据或牌桌访问密码',authorization:'云端凭据或权限无效',
+const modelReasons={credentials:'尚未配置云端凭据',credentials_unreadable:'凭据无法读取，请重新保存',protection:'请配置本桌云端凭据',authorization:'云端凭据或权限无效',
   model:'模型不存在或已下线',model_access:'此账户无权访问该模型',paid_model:'当前套餐不支持此模型',
   timeout:'云端超时',rate_limit:'云端限流',cloud_quota:'Cloudflare 今日免费额度已用完',capacity:'模型繁忙，请稍后重试',
   network:'云端连接失败',upstream:'云端暂不可用',empty_output:'云端未返回出牌内容',output_limit:'模型输出达到上限',
   invalid_move:'返回动作无效',daily_limit:'今日调用上限已到',hand_limit:'本手调用上限已到',probe_limit:'今日测试次数已到'}
 let localNickname;try{localNickname=localStorage.getItem('poker.publicNickname')}catch{}
 function rememberNickname(name){localNickname=name;try{localStorage.setItem('poker.publicNickname',name)}catch{}}
-const playerLabel=id=>{const p=state.profiles[id];return p.tag?p.name:p.icon}
 let state,page='home',busy=false,reading=false,draft,profile,axis='profit',viewEpoch=0,receivedAt=0,deleteTarget=null
 const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
@@ -22,8 +21,7 @@ let lobbyRanking=null,lobbyPayout=null
 let equityWorker,equityKey,equityResult,equityUnavailable=false
 let livePot=0,replay,libraryPlayer=null,libraryBefore=null,libraryRequest=0,libraryFromReplay=false
 let cloudStatus=null,modelStatusRequest=0,credentialBusy=false,probeBusy=false
-let resetTarget=null,deletePlayerTarget=null,profileRequest=0,profileBack='home',historyKey=null,historyRequest=0
-let historyBackScroll=null
+let resetTarget=null,deletePlayerTarget=null,profileRequest=0,profileBack='home',playerAdminTimer
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)')
 function el(tag,txt,cls) {
   const n=document.createElement(tag); if(txt!=null)n.textContent=txt; if(cls)n.className=cls;return n
@@ -37,16 +35,20 @@ function profileAvatar(profile,cls='robot-avatar'){
   if(profile.avatar){
     const portrait=el('img')
     portrait.alt=''
-    portrait.src='./'+profile.avatar+'?v='+(profile.avatarVersion??2)
-    portrait.onerror=()=>{avatar.textContent=profile.icon}
+    portrait.src='/'+profile.avatar+'?v='+(profile.avatarVersion??2)
+    portrait.onerror=()=>portrait.replaceWith(cls==='seat-avatar'?profile.name:'')
     avatar.append(portrait)
-  }else avatar.textContent=profile.icon
+  }else avatar.textContent=profile.name
   return avatar
 }
 function avatarName(profile,suffix=''){
   const label=el('span',null,'avatar-label')
   label.append(profileAvatar(profile),profile.name+suffix)
   return label
+}
+function playerLabel(id,recordedName){
+  const profile=state.profiles[id]
+  return profile?.avatar?avatarName(profile):recordedName??profile?.name??'玩家'
 }
 function error(e) {
   const dialog=document.querySelector('dialog[open]')
@@ -63,9 +65,11 @@ function error(e) {
   $('error').hidden=!e
   $('error').textContent=e?.message||''
 }
+const privatePage=location.pathname==='/poker'
 async function api(path,data){
   const opts=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{}
-  const res=await fetch('./api/'+path,{...opts,cache:'no-store'})
+  const prefix=privatePage?'/poker/api/':'/api/'
+  const res=await fetch(prefix+path,{...opts,cache:'no-store'})
   const json=await res.json()
   if(!res.ok) throw Error(json.error||'连接失败')
   return json
@@ -77,16 +81,17 @@ function route(to) {
   error(null);window.scrollTo(0,0)
 }
 function accept(s,force=false) {
-  if(s.guest) throw Error('私人桌登录已失效，请重新输入 PIN')
+  if(s.mode==='private'){
+    const count=String(s.lobbyHumanCount??0), counter=$('lobbyHumanCount')
+    if(counter.textContent!==count){
+      counter.textContent=count
+      $('switchTable').setAttribute('aria-label','返回大厅，大厅桌有 '+count+' 位真人')
+    }
+  }
   if(!force && state && state.mode===s.mode && state.revision>=s.revision)return
   state=s;receivedAt=Date.now()
-  $('switchTable').textContent=isPublic()?'私人':'大厅'
-  $('switchTable').setAttribute('aria-label',isPublic()?'进入私人桌':'返回大厅')
+  $('switchTable').hidden=isPublic()
   $('settings').hidden=isPublic()
-  $('pauseTable').disabled=!s.canPause
-  $('pauseTable').setAttribute('aria-checked',String(!s.paused))
-  $('pauseTable').title=s.canPause?(s.paused?'恢复牌局':'暂停牌局'):'落座后可暂停牌局'
-  $('openLibrary').hidden=isPublic()
   if(page==='home')draw()
   if($('historyDialog').open)drawHistory()
   updateSeatCheck()
@@ -95,15 +100,15 @@ async function refresh(){
   if(reading||busy)return
   reading=true
   const epoch=viewEpoch
-  try{const s=await api(tablePath());if(epoch!==viewEpoch)return;if(s.guest&&state?.mode==='private'){await changeTable('public');error(Error('私人桌已删除或登录已失效'));return}accept(s)}catch(e){if(epoch===viewEpoch)error(e)}finally{reading=false}
+  try{const s=await api(tablePath());if(epoch!==viewEpoch)return;accept(s)}catch(e){if(epoch===viewEpoch)error(e)}finally{reading=false}
 }
-async function send(data,done){
+async function send(data,done,onError=error){
   if(busy)return
   busy=true;error(null)
   try{
     accept(await api(tablePath(),{...data,revision:state.revision}),true)
     if(done)done()
-  }catch(e){error(e)}finally{busy=false}
+  }catch(e){onError(e)}finally{busy=false}
 }
 function nextHand(){
   const g=state.game
@@ -119,45 +124,33 @@ function card(code,kind='',large=false) {
   tile.dataset.card=code
   return tile
 }
-function actionText(player,e) {
+function actionText(e) {
   const amount=e.action==='raise'?e.to:e.amount
   const source={timeout:' · 超时弃牌',fallback:' · 本地接手'+(modelReasons[e.reason]?'（'+modelReasons[e.reason]+'）':''),
     cloudflare:' · CF',openai:' · GPT'}[e.source]||''
-  return player+' '+labels[e.action]+(amount?' '+fmt(amount):'')+source
+  return labels[e.action]+(amount?' '+fmt(amount):'')+source
 }
 function historyEvents(events,label){
   const groups=[]
   for(const e of events){
     const stage=['award','refund'].includes(e.action)?'结算':stages[e.street]
     if(groups.at(-1)?.stage!==stage)groups.push({stage,list:el('ol')})
-    groups.at(-1).list.append(el('li',actionText(label(e.seat),e)))
+    const line=el('li')
+    line.append(label(e.seat),' ',actionText(e))
+    groups.at(-1).list.append(line)
   }
   return groups.length?groups.flatMap(({stage,list})=>[el('h4',stage),list]):[el('p','尚未发牌')]
 }
 function drawHistory() {
   const g=state?.game,current=$('logCurrent')
   $('historyTitle').textContent=g?'本手记录 · 第 '+g.hand+' 手':'本手记录'
-  $('replayCurrent').hidden=!g?.result
+  $('replayCurrent').hidden=isPublic()?!state.replayAvailable:!g?.result
   const key=viewEpoch+':'+(state?.session??0)+':'+g?.hand
   const detail=key+':'+(g?.events.length??0)
   if(current.dataset.detail!==detail){
     current.dataset.detail=detail
     current.replaceChildren(...historyEvents(g?.events??[],seat=>playerLabel(g.ids[seat])))
   }
-  if(key!==historyKey&&state){historyKey=key;void loadHistory()}
-}
-async function loadHistory(){
-  const request=++historyRequest,section=$('logPast')
-  if(!section.hasChildNodes())section.append(el('p','正在读取前 100 手…'))
-  try{
-    const {hands}=await api(isPublic()?'lobby-hand-logs':'hand-logs')
-    if(request!==historyRequest||!$('historyDialog').open)return
-    section.replaceChildren(...(hands.length?hands.map(hand=>{
-      const session=isPublic()&&hand.session!==state.session?'场 '+hand.session+' · ':''
-      return button(session+'第 '+hand.hand+' 手',()=>openReplay(hand.id??hand.hand,'history'),'history-row')
-    }):[el('p','暂无更早的记录')]))
-    if(historyBackScroll!==null){$('log').scrollTop=historyBackScroll;historyBackScroll=null}
-  }catch(e){if(request===historyRequest)section.replaceChildren(el('p',e.message))}
 }
 const percent = ratio=>Math.round(ratio*100)+'%'
 function showOdds() {
@@ -287,7 +280,7 @@ function flyPayouts(awards) {
   }
   return flights
 }
-function activeIds(c){return c.watch?c.lineup.slice(0,c.seats):['hero',...c.lineup.slice(0,c.seats-1)]}
+function activeIds(c){return ['hero',...c.lineup.slice(0,c.seats-1)]}
 function dealerChip(){
   const marker=el('span',null,'dealer-chip')
   marker.setAttribute('role','img')
@@ -304,9 +297,9 @@ function labelSeat(seat,profile,leader){
     crown.title='机器人总资金第一'
     anchor.append(crown)
   }else if(!crowned)marker?.remove()
-  const dealer=seat.querySelector('.dealer')
+  const dealer=seat.querySelector('.dealer'),bet=seat.querySelector('.bet')
   seat.setAttribute('aria-label',profile.name+(crowned?'，机器人总资金第一':'')+
-    (dealer?'，'+dealer.title:'')+(seat.classList.contains('active')?'，当前行动':''))
+    (dealer?'，'+dealer.title:'')+(bet?'，'+bet.title:'')+(seat.classList.contains('active')?'，当前行动':''))
 }
 function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=id==='hero',onClick=()=>openProfile(id),leader=state.bankrollLeader) {
   const n=button('',onClick,'seat table-'+visualCount+' p'+pos)
@@ -346,7 +339,13 @@ function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=
       for(let k=0;k<2;k++)hole.append(card(shown[k],shown.length?(grey&&!award?'dark':''):'cover',Boolean(award)))
       n.append(hole)
     }
-    if(g.bets[i]&&!g.result)n.append(el('span',fmt(g.bets[i]),'bet'))
+  }
+  const bet=g&&!g.result?g.bets[i]:undefined
+  if(bet!==undefined){
+    const amount=fmt(bet), badge=el('span',null,bet===0?'bet zero':'bet')
+    badge.title='本轮已下注 '+amount
+    badge.append(el('span',null,'pot-chip'),amount)
+    n.append(badge)
   }
   if(award)n.append(el('span','+'+fmt(award),'award'))
   labelSeat(n,p,leader===id)
@@ -364,7 +363,7 @@ function showSize(){
   if($('raiseBtn'))$('raiseBtn').textContent=all?'全下 '+fmt(value):'加注 '+fmt(value)
 }
 function lobbyRobotRanking(slots){
-  return slots&&state.robotSeats?{leader:state.robotSeats[3],last:state.robotSeats[0],seats:state.robotSeats}:null
+  return slots&&state.robotSeats?{leader:state.bankrollLeader,last:state.robotSeats[0],seats:state.robotSeats}:null
 }
 function lobbySeatPositions(slots,bottom,ranking){
   return slots.map(({id},i)=>ranking?ranking.seats.indexOf(id):(i-bottom+slots.length)%slots.length)
@@ -407,6 +406,18 @@ function moveLobbyRanks(slots,previous,next){
     ],{duration:200,easing:'ease-out'})
   }
 }
+function drawTrainingHint(game){
+  const hint=state.trainingHint
+  $('trainingHint').hidden=!hint
+  if(!hint)return
+  const {action,to}=hint.move
+  $('trainingModel').textContent=hint.style
+  const label=action==='raise'?(to===game.legal.max?'全下 ':'加注至 ')+fmt(to):
+    action==='call'?'跟注 '+fmt(game.legal.call):labels[action]
+  $('trainingMove').textContent=label
+  $('trainingHint').setAttribute('aria-label','执行'+hint.style+'建议，'+label)
+}
+$('trainingHint').onclick=()=>{if(state?.trainingHint)void send({action:'training'})}
 function draw() {
   const c=state.settings,g=state.game,ids=g?.ids||(isPublic()?state.publicSlots.map(s=>s.id).filter(Boolean):activeIds(c)),a=$('actions')
   const awards=new Map()
@@ -425,7 +436,7 @@ function draw() {
   const hand=handNumber===undefined?'':'第 '+handNumber+' 手'
   const limits=(g?.sb||c.sb)+'/'+(g?.bb||c.bb)
   $('lobbyLabel').hidden=!isPublic()
-  $('hand').textContent=isPublic()?hand:'私人 #'+state.tableNumber+(hand?' · '+hand:'')
+  $('hand').textContent=hand
   $('limits').textContent=isPublic()?'盲注 '+limits:limits
   $('blinds').title='盲注 '+limits
   $('street').textContent=g&&!g.result?stages[g.street]:''
@@ -434,11 +445,12 @@ function draw() {
   const nextRanking=lobbyRobotRanking(slots)
   if(newHand||!nextRanking)lobbyPayout=null
   const deferRanking=celebrate&&!newHand&&nextRanking&&lobbyRanking&&!reducedMotion.matches&&
-    (nextRanking.leader!==lobbyRanking.leader||nextRanking.last!==lobbyRanking.last)
+    (nextRanking.leader!==lobbyRanking.leader||nextRanking.seats.some((id,i)=>id!==lobbyRanking.seats[i]))
   if(!lobbyPayout&&!deferRanking)lobbyRanking=nextRanking
   const bottom=slots?(state.viewerSlot>=0?state.viewerSlot:Math.max(0,slots.findIndex(s=>s.available))):0
   const hero=slots?(state.joined?ids.indexOf(slots[bottom]?.id):-1):ids.indexOf('hero')
   $('heroSpot').hidden=hero<0
+  drawTrainingHint(g)
   $('pocket').dataset.seat=hero
   $('pocket').replaceChildren(...(hero<0?[]:[0,1].map(i=>card(g?.hole[hero]?.[i],'empty',true))))
   $('heroSeat').replaceChildren(...(hero<0?[]:[seatNode(ids[hero],hero,g,ids,c,awards.get(hero),celebrate,0,slots?6:ids.length,true,slots?openMyLobbyCurve:()=>openProfile('hero'))]))
@@ -465,8 +477,7 @@ function draw() {
       if(state.canNext)a.append(button('下一手',nextHand,'primary'))
     }else{
       $('status').textContent=state.notice||''
-      if(state.running)a.append(button('停止自动对局',()=>send({action:'stop'})))
-      else a.append(button((c.watch?'开始自动对局':!g?'发牌':'下一手'),nextHand,'primary'))
+      a.append(button(!g?'发牌':'下一手',nextHand,'primary'))
     }
   }else if(g.legal){
     const o=g.legal
@@ -481,17 +492,14 @@ function draw() {
       $('slider').max=Math.ceil((o.max-o.min)/o.step)
       $('slider').value=0;showSize()
     }
-  }else{
-    if(!isPublic()&&state.running)a.append(button('本手后暂停',()=>send({action:'stop'})))
   }
-  if(state.paused){a.replaceChildren();$('sizing').hidden=true;$('status').textContent='牌局已暂停'}
   $('leaveSeat').hidden=!isPublic()||!state.joined
   if(isPublic()){
     if(!state.joined&&!state.reserved){
       const available=slots.some(s=>s.available)
       const join=button(available?'上桌':'大厅已满',joinPublic,'primary');join.disabled=!available;a.append(join)
     }else if(!state.joined&&state.reserved){
-      $('status').textContent=state.paused?'牌局已暂停 · 已预约座位':'已预约座位 · 下一手自动入座';a.append(button('取消预约',()=>send({action:'leave'})))
+      $('status').textContent='已预约座位 · 下一手自动入座';a.append(button('取消预约',()=>send({action:'leave'})))
     }else{
       $('leaveSeat').textContent=state.reserved?'下桌':'取消下桌'
       $('leaveSeat').title=state.reserved?'本手结束后下桌':'保留席位'
@@ -541,7 +549,7 @@ function renderModelStatus() {
   const provider=$('provider').value
   const status=cloudStatus
   $('connection').textContent=!status?'正在读取连接状态…':!status.configured?'等待配置凭据':
-    !status.protected?'请配置本桌凭据或牌桌访问密码':'凭据已配置，可测试连接'
+    !status.protected?'请配置本桌云端凭据':'凭据已配置，可测试连接'
   $('credentialStatus').textContent=status?.saved?'本桌凭据已加密保存。替换时可重新粘贴。':'Account ID 和 Token 保存在当前牌桌。'
   for(const id of ['cfAccount','cfToken'])$(id).placeholder=status?.saved?'***':''
   $('saveCloudflare').disabled=credentialBusy||probeBusy
@@ -553,12 +561,13 @@ async function loadModelStats(provider) {
   const request=++modelStatusRequest
   try{
     const stats=await api('ai?provider='+encodeURIComponent(provider))
-    if(page!=='preferences'||$('provider').value!==provider||request!==modelStatusRequest||stats.guest)return
+    if(page!=='preferences'||$('provider').value!==provider||request!==modelStatusRequest)return
     cloudStatus=stats
     renderModelStatus()
     const row='本桌今日 '+fmt(stats.attempts)+' 次调用，成功 '+fmt(stats.successes)+' 次'
     const average=stats.averageMs===null?'':' · 平均 '+fmt(stats.averageMs)+' 毫秒'
-    $('modelStats').textContent=row+average+' · '+fmt(stats.inputTokens+stats.outputTokens)+' Token · 服务器 '+fmt(stats.usedToday)+'/'+fmt(stats.dailyLimit)
+    $('modelStats').textContent=row+average+' · '+fmt(stats.inputTokens+stats.outputTokens)+' Token'+
+      (stats.dailyLimit==null?'':' · 服务器今日 '+fmt(stats.usedToday)+' / '+fmt(stats.dailyLimit)+' 次调用')
   }catch(e){if(page==='preferences'&&$('provider').value===provider)error(e)}
 }
 async function updateCredentials(action) {
@@ -636,8 +645,10 @@ async function settings(){
   if(!state||isPublic())return
   try{accept(await api('table'),true)}catch(e){error(e);return}
   draft=structuredClone(state); route('preferences')
+  $('owlProviderLegend').replaceChildren(avatarName(draft.profiles.owl,'的出牌方式 · 仅私人桌'))
   void loadRooms()
   void loadPlayerAdmin()
+  void loadOpponentProfiles()
   const c=draft.settings
   $('lobbyTurnSeconds').value=draft.lobbyTurnSeconds
   $('lobbyBotDelay').value=draft.lobbyBotDelay
@@ -648,9 +659,11 @@ async function settings(){
   $('cloudPerHand').value=c.cloudPerHand??2
   if(c.timeout===5)$('timeout').value=15
   $('adaptive').checked=c.adaptive===true
+  $('trainingEnabled').checked=c.trainingEnabled===true
+  $('trainingStyle').replaceChildren(...Object.entries(draft.botStyleOptions).map(([id,name])=>new Option(name,id)))
+  $('trainingStyle').value=c.trainingStyle??'balanced'
   $('cfAccount').value=''
-  $('memoryStatus').textContent='大厅和私人桌共用开关，默认开启，各自使用本桌的历史。对手累计 24 手后参考入池率，累计 18 次面对翻前加注后也参考弃牌率。当前私人桌型有 '+fmt(draft.memoryReady??0)+' 位达到 24 手。'
-  $('count').value=c.seats;$('watch').value=c.watch?'yes':'no';order();providerLabel();previewBuy()
+  $('count').value=c.seats;order();providerLabel();previewBuy()
   renderBotStyles()
   $('funds').replaceChildren(...Object.entries(draft.players).map(([id,p])=>{
     const row=el('div',null,'fundrow')
@@ -675,7 +688,7 @@ $('confirmReset').onclick=()=>{
   void send({action:'reset',id:resetTarget,cfgVersion:draft.cfgVersion},()=>{$('resetDialog').close();void settings()})
 }
 $('resetLobbyRobots').onclick=()=>{
-  $('lobbyRobotResetMessage').textContent='六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'，资金曲线和统计清零，大厅手数从 0 开始。正在进行的牌局会先结算。'
+  $('lobbyRobotResetMessage').textContent='六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留。本手会先结算。'
   error(null)
   $('lobbyRobotResetDialog').showModal()
 }
@@ -697,7 +710,7 @@ $('confirmLobbyRobotReset').onclick=async()=>{
 }
 $('form').onsubmit=e=>{
   e.preventDefault()
-  const c={...draft.settings,seats:Number($('count').value),watch:$('watch').value==='yes',sb:+$('sb').value,bb:+$('bb').value,depth:+$('depth').value,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,adaptive:$('adaptive').checked,cloudPerHand:+$('cloudPerHand').value}
+  const c={...draft.settings,seats:Number($('count').value),watch:false,sb:+$('sb').value,bb:+$('bb').value,depth:+$('depth').value,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,adaptive:$('adaptive').checked,trainingEnabled:$('trainingEnabled').checked,trainingStyle:$('trainingStyle').value,cloudPerHand:+$('cloudPerHand').value}
   void send({action:'settings',cfgVersion:draft.cfgVersion,settings:c,botStyles:draft.botStyles},()=>{route('home');draw()})
 }
 $('lobbyRules').onsubmit=async e=>{
@@ -749,7 +762,8 @@ async function loadLibrary(append=false) {
   $('moreHands').hidden=true
   error(null)
   try {
-    const {hands,nextBefore}=await api('hands?'+params)
+    const lobby=isPublic()
+    const {hands,nextBefore}=await api((lobby?'lobby-hand-logs?':'hands?')+params)
     if(request!==libraryRequest)return
     if(!Array.isArray(hands))throw Error('请先打开牌桌')
     libraryBefore=nextBefore
@@ -757,10 +771,21 @@ async function loadLibrary(append=false) {
     if(!hands.length&&!append)list.append(el('li',$('onlyMarked').checked?'还没有已标记的手牌':'还没有已结算的手牌'))
     for(const hand of hands) {
       const row=el('li')
-      const winners=hand.winners.map(id=>state.profiles[id].icon).join('、')
+      if(lobby){
+        const session=hand.session===state.session?'':'场 '+hand.session+' · '
+        row.append(button(session+'第 '+hand.hand+' 手',()=>openReplay(hand.id,'library')))
+        list.append(row)
+        continue
+      }
       const label=(hand.marked?'★ ':'')+'第 '+hand.hand+' 手 · '+hand.seats+' 人'
       const link=button(label,()=>openReplay(hand.hand,'library'))
-      const detail=el('small',hand.delta===null?winners+' 获胜':(hand.delta>0?'+':'')+fmt(hand.delta)+' · '+winners+' 获胜')
+      const detail=el('small')
+      if(hand.delta!==null)detail.append((hand.delta>0?'+':'')+fmt(hand.delta)+' · ')
+      for(const [i,id] of hand.winners.entries()){
+        if(i>0)detail.append('、')
+        detail.append(playerLabel(id))
+      }
+      detail.append(' 获胜')
       link.append(detail)
       row.append(link)
       list.append(row)
@@ -770,6 +795,7 @@ async function loadLibrary(append=false) {
 }
 function openLibrary(id=null,keepFilter=false) {
   libraryPlayer=id
+  $('markedFilter').hidden=isPublic()
   libraryBefore=null
   if(!keepFilter)$('onlyMarked').checked=false
   $('historyDialog').close()
@@ -782,12 +808,11 @@ async function openReplay(hand,origin='current') {
   try {
     const lobby=isPublic()
     const endpoint=lobby?'lobby-hand-logs?id=':'hands?hand='
-    const {game,marked,labels:replayLabels,session}=await api(endpoint+encodeURIComponent(hand))
+    const {game,marked,archived,labels:replayLabels,session}=await api(endpoint+encodeURIComponent(hand))
     if(!game)throw Error('这手牌尚未结算')
     const steps=game.legacy?[{kind:'deal'},...game.events.map(event=>({kind:'action',event})),{kind:'result'}]:replayFrames(game)
-    replay={game,marked,labels:replayLabels??game.ids.map(playerLabel),session,lobby,steps,index:0,pot:0,origin}
+    replay={game,marked,archived,labels:replayLabels,session,lobby,steps,index:0,pot:0,origin}
     libraryFromReplay=origin==='library'
-    if(origin==='history'||origin==='current')historyBackScroll=$('log').scrollTop
     $('historyDialog').close()
     $('libraryDialog').close()
     if(!$('replayDialog').open)$('replayDialog').showModal()
@@ -795,19 +820,19 @@ async function openReplay(hand,origin='current') {
   }catch(e){error(e)}
 }
 function drawReplay() {
-  const {game,index,steps,marked,pot,labels:players,lobby,session}=replay,frame=steps[index]
+  const {game,index,steps,marked,archived,pot,labels:players,lobby,session}=replay,frame=steps[index]
   $('replayTitle').textContent=(lobby&&session!==state.session?'场 '+session+' · ':'')+'第 '+game.hand+' 手'
   const settled=frame.kind==='result'
   const street=stages[frame.street??frame.event?.street??0]
   $('replayStage').textContent=(settled?'结算':street)+(game.legacy?' · 过程记录':' · 底池 '+fmt(frame.pot))
   $('replayBoard').replaceChildren(...(game.legacy?[]:Array.from({length:5},(_,i)=>card(frame.board[i],'empty',true))))
-  $('replayPlayers').replaceChildren(...(game.legacy?[]:players.map((name,i)=>{
+  $('replayPlayers').replaceChildren(...(game.legacy?[]:game.ids.map((id,i)=>{
     const box=el('div',null,'replay-player')
     if(frame.folded[i])box.classList.add('folded')
     if(frame.event?.seat===i)box.classList.add('selected')
     const chips=fmt(frame.stacks[i])
-    const label=el('strong'),p=state.profiles[game.ids[i]]
-    label.append(p?.avatar?avatarName(p):name)
+    const label=el('strong')
+    label.append(playerLabel(id,players?.[i]))
     if(i===game.button)label.append(dealerChip())
     label.append(' '+chips)
     box.append(label)
@@ -818,8 +843,11 @@ function drawReplay() {
     box.append(hole)
     return box
   })))
-  $('replayMove').textContent=frame.event?actionText(players[frame.event.seat],frame.event):
-    settled?'本手结束':frame.kind==='deal'?'发牌':street
+  const move=$('replayMove')
+  if(frame.event){
+    const seat=frame.event.seat
+    move.replaceChildren(playerLabel(game.ids[seat],players?.[seat]),' ',actionText(frame.event))
+  }else move.textContent=settled?'本手结束':frame.kind==='deal'?'发牌':street
   showResult($('replayView'),$('replayPots'),$('replayReason'),settled?game:null,pot,i=>{
     replay.pot=i
     drawReplay()
@@ -829,8 +857,7 @@ function drawReplay() {
   $('nextStep').disabled=index===steps.length-1
   $('replayMark').textContent=marked?'★ 已标记':'☆ 标记这手'
   $('replayMark').setAttribute('aria-pressed',String(marked))
-  $('replayMark').hidden=lobby
-  $('replayList').textContent=lobby?'本手记录':'历史牌谱'
+  $('replayMark').hidden=lobby||!archived
 }
 function nextReplayStep(move) {
   replay.index=Math.max(0,Math.min(replay.steps.length-1,replay.index+move))
@@ -936,7 +963,6 @@ for(const id of ['cfAccount','cfToken'])$(id).onkeydown=event=>{
   if(event.key==='Enter'){event.preventDefault();void saveAndTest()}
 }
 $('stats').onclick=()=>isPublic()?openMyLobbyCurve():openProfile('hero');$('settings').onclick=settings
-$('pauseTable').onclick=()=>{if(state?.canPause)void send({action:'pause',paused:!state.paused})}
 $('leaveSeat').onclick=()=>send({action:state.reserved?'leave':'join'})
 function answerSeatCheck(keep){
   const deadline=state?.seatCheck?.deadline
@@ -963,18 +989,9 @@ function openHistory(){
   drawHistory()
   if(state)void refresh()
 }
-$('history').onclick=()=>{historyBackScroll=null;openHistory()}
+$('history').onclick=openHistory
 $('closeHistory').onclick=()=>$('historyDialog').close()
-$('historyDialog').addEventListener('close',()=>{
-  historyRequest++;historyKey=null
-  $('logPast').replaceChildren()
-  $('log').scrollTop=0
-})
-$('jumpCurrent').onclick=()=>{$('log').scrollTop=0}
-$('jumpPast').onclick=()=>{
-  const log=$('log')
-  log.scrollTop+=$('logPast').getBoundingClientRect().top-log.getBoundingClientRect().top
-}
+$('historyDialog').addEventListener('close',()=>{$('log').scrollTop=0})
 $('equity').onclick=()=>{if(!$('equityDialog').open)$('equityDialog').showModal();showOdds()}
 $('closeEquity').onclick=()=>$('equityDialog').close()
 $('openLibrary').onclick=()=>openLibrary()
@@ -987,14 +1004,14 @@ $('previousStep').onclick=()=>nextReplayStep(-1)
 $('nextStep').onclick=()=>nextReplayStep(1)
 $('replayMark').onclick=setReplayMark
 $('closeReplay').onclick=()=>{if(libraryFromReplay)openLibrary(libraryPlayer,true);else openHistory()}
-$('replayList').onclick=()=>{if(isPublic())openHistory();else openLibrary(libraryFromReplay?libraryPlayer:null,libraryFromReplay)}
+$('replayList').onclick=()=>openLibrary(libraryFromReplay?libraryPlayer:null,libraryFromReplay)
 for(const [id,step] of [['less',-1],['more',1]])$(id).onclick=()=>{const input=$('slider');input.value=Number(input.value)+step;showSize()}
 for(const b of document.querySelectorAll('.back'))b.onclick=()=>{route('home');draw();void refresh()}
 for(const b of $('chartType').children)b.onclick=()=>{axis=b.dataset.type;chart()}
 $('chartPeriod').onchange=()=>{if(profile?.tableStack)void openProfile(profile.id,false,$('chartPeriod').value)}
 function updateClock(){
   const g=state?.game,clock=$('turnClock'),next=$('nextHandClock')
-  const show=isPublic()&&!state.paused&&!state.seatChecksPending
+  const show=isPublic()&&!state.seatChecksPending
   clock.hidden=!show||!g?.legal
   next.hidden=!show||!g?.result
   if(clock.hidden&&next.hidden)return
@@ -1005,29 +1022,7 @@ function updateClock(){
   }
   if(!next.hidden)next.textContent=seconds
 }
-async function changeTable(mode,pin){
-  if(busy)return
-  busy=true;viewEpoch++;error(null)
-  try{
-    let s
-    if(mode==='public'){await api('access',{action:'logout'});s=await api('public')}else{
-      s=await api('access',{action:'open',pin});
-      if(isPublic()&&state.reserved){try{await api('public',{action:'leave'})}catch{}}
-    }
-    for(const d of document.querySelectorAll('dialog[open]'))d.close()
-    shownHand=undefined;showingResult=false;equityKey=null;equityResult=null;potTarget=0;potValue=0
-    route('home');accept(s,true)
-  }catch(e){error(e)}finally{busy=false}
-}
-$('switchTable').onclick=()=>{
-  if(!state)return
-  if(!isPublic()){void changeTable('public');return}
-  error(null);$('privatePin').value='';$('privatePinDialog').showModal();$('privatePin').focus()
-}
-$('cancelPrivatePin').onclick=()=>$('privatePinDialog').close()
-$('privatePinDialog').addEventListener('close',()=>{$('privatePin').value='';error(null)})
-$('confirmPrivatePin').onclick=()=>{const pin=$('privatePin').value.trim();if(!pin){error(Error('请输入 PIN'));return}void changeTable('private',pin)}
-$('privatePin').addEventListener('keydown',e=>{if(e.key==='Enter')$('confirmPrivatePin').click()})
+$('switchTable').onclick=()=>location.assign('/')
 function joinPublic(){
   $('joinNickname').value=state.viewerIdentity?.name||localNickname||''
   $('joinTag').textContent='再次输入同一昵称，可继续使用之前的余额和战绩。'
@@ -1045,60 +1040,133 @@ async function loadRooms(){
     $('roomList').replaceChildren(...(list.rooms.length?list.rooms.map(r=>{
       const row=el('div',null,'room-row'),info=el('div')
       info.append(el('small',r.seats+' 人桌 · '+r.completed+' 手 · '+(r.active?'进行中':r.running?'自动对局':'空闲')))
-      row.append(info,button('删除',()=>{deleteTarget=r;$('deleteRoomMessage').textContent='确定删除私人桌 #'+r.number+'？';$('deleteRoomPin').value='';$('deleteRoomError').textContent='';$('deleteRoomDialog').showModal();$('deleteRoomPin').focus()},'danger'))
+      row.append(info,button('删除',()=>{deleteTarget=r;$('deleteRoomMessage').textContent='确定删除私人桌 #'+r.number+'？';$('deleteRoomError').textContent='';$('deleteRoomDialog').showModal();$('cancelRoomDelete').focus()},'danger'))
       return row
     }):[el('small','暂无私人桌')]))
   }catch(e){error(e)}
 }
 $('reloadRooms').onclick=loadRooms
-function showPlayerAdmin(players){
+function showPlayerAdmin({players,limit,deleting}){
+  $('lobbyPlayerCount').textContent=players.length+' / '+limit+' 个注册账号'
+  $('deleteAllLobbyPlayers').disabled=deleting||players.every(p=>p.protected)
+  $('lobbyPlayerCleanup').textContent=deleting?'将在本手结算后删除其他真人账号。':''
+  clearTimeout(playerAdminTimer)
+  if(deleting)playerAdminTimer=setTimeout(()=>{if(page==='preferences')void loadPlayerAdmin()},2500)
   $('lobbyPlayerAdmin').replaceChildren(...(players.length?players.map(p=>{
     const row=el('div',null,'room-row'),data=el('div')
     data.append(el('b',p.nickname+' #'+p.tag),el('small',p.status+' · '+fmt(p.balance)+' 筹码 · '+fmt(p.hands)+' 手 · 自动补满 '+fmt(p.refills)+' 次'))
     const actions=el('div',null,'player-admin-actions')
-    actions.append(button('资金曲线',()=>openProfile(p.id,true)),button('删除',()=>{
-      deletePlayerTarget=p.id
-      $('playerDeleteMessage').textContent='永久删除 '+p.nickname+' #'+p.tag+' 的余额、手数、资金曲线和设备记录？'
-      error(null);$('playerDeleteDialog').showModal()
+    actions.append(button('资金曲线',()=>openProfile(p.id,true)),button(p.protected?'重置':'删除',()=>{
+      if(p.protected){
+        openPlayerOperation({action:'reset-owner',confirmed:true},'重置闲 #0001','确认重置',
+          '重置闲的大厅余额、资金曲线、统计和共享画像，并清空私人桌牌谱与战绩。私人桌将从第 1 手重新开始。')
+      }else openPlayerOperation({action:'delete',id:p.id},'删除真人玩家','永久删除',
+        '删除 '+p.nickname+' #'+p.tag+' 的余额、手数、资金曲线、设备记录和两桌共用的画像，释放编号？')
     },'danger'))
     row.append(data,actions)
     return row
   }):[el('small','暂无已登记的真人玩家')]))
 }
+async function loadOpponentProfiles(){
+  const cards=$('opponentProfiles'), usage=$('metacapUsage'), epoch=viewEpoch
+  try{
+    const {epochs,styles,profiles,humans,tables}=await api('opponent-memory')
+    if(epoch!==viewEpoch||page!=='preferences')return
+    const profileLine=data=>{
+      const parts=[]
+      if(data.style)parts.push(draft.botStyleOptions[data.style]??data.style)
+      if(data.hands===data.weightedHands)parts.push(fmt(data.hands)+' 手')
+      else parts.push('Metacap '+fmt(data.hands)+' 手 / 加权 '+fmt(data.weightedHands)+' 手')
+      const tableName=data.table==='lobby'?'大厅':'私人桌'
+      if(data.hand!==null)parts.push('最近 '+tableName+'第 '+fmt(data.hand)+' 手')
+      return el('small',parts.join(' · '))
+    }
+    const list=el('section',null,'opponent-profile-list')
+    list.append(el('strong','大厅与私人桌共用'))
+    for(const id of Object.keys(styles)){
+      const active=epochs[id]??0, saved=profiles.filter(p=>p.id===id)
+      const data=saved.find(p=>p.epoch===active)??{style:styles[id],hands:0,weightedHands:0,hand:null}
+      const row=el('div',null,'opponent-profile-row')
+      row.append(avatarName(draft.profiles[id]),profileLine(data))
+      const older=saved.filter(p=>p.epoch!==active)
+      if(older.length){
+        const details=el('details')
+        details.append(el('summary','旧画像'),...older.map(profileLine))
+        row.append(details)
+      }
+      list.append(row)
+    }
+    if(humans.length){
+      const humansDetail=el('details')
+      humansDetail.append(el('summary','真人画像'))
+      for(const p of humans){
+        const row=el('div',null,'opponent-profile-row')
+        row.append(el('b',p.nickname+' #'+p.tag),profileLine(profiles.find(data=>data.id===p.id)??{hands:0,weightedHands:0,hand:null}))
+        humansDetail.append(row)
+      }
+      list.append(humansDetail)
+    }
+    cards.replaceChildren(list)
+    const engines={metacap:'Metacap','weighted-tight':'加权紧凶',budget:'预算兜底'}
+    const reasons={timeout:'等待超时','not-ready':'引擎未就绪',busy:'引擎忙',invalid:'动作无效',budget:'预算耗尽'}
+    usage.replaceChildren(...tables.map(table=>{
+      const list=el('section',null,'opponent-profile-list')
+      list.append(el('strong',table.label))
+      if(!table.usage.length)list.append(el('small','暂无记录'))
+      for(const row of table.usage){
+        const entry=el('small')
+        entry.append(playerLabel(row.player),' · '+engines[row.engine]+(row.reason?'（'+reasons[row.reason]+'）':'')+
+          ' · '+fmt(row.count)+' 次 · 平均 '+row.avgMs+' ms · 最大 '+row.maxMs+' ms')
+        list.append(entry)
+      }
+      return list
+    }))
+  }catch(e){if(epoch===viewEpoch)cards.replaceChildren(el('small',e.message))}
+}
 async function loadPlayerAdmin(){
   const epoch=viewEpoch
-  try{const {players}=await api('lobby-players');if(epoch===viewEpoch)showPlayerAdmin(players)}
+  try{const result=await api('lobby-players');if(epoch===viewEpoch)showPlayerAdmin(result)}
   catch(e){if(epoch===viewEpoch)error(e)}
 }
 $('reloadLobbyPlayers').onclick=loadPlayerAdmin
+function openPlayerOperation(operation,title,confirm,message){
+  deletePlayerTarget=operation
+  $('playerDeleteTitle').textContent=title
+  $('confirmPlayerDelete').textContent=confirm
+  $('playerDeleteMessage').textContent=message
+  $('playerDeleteError').textContent=''
+  $('playerDeleteDialog').showModal()
+}
+$('deleteAllLobbyPlayers').onclick=()=>openPlayerOperation({action:'delete-all',confirmed:true},
+  '删除其他真人玩家','永久删除','删除闲 #0001 以外的真人账号和画像，并释放编号。正在进行的对局会先结算。')
 $('cancelPlayerDelete').onclick=()=>$('playerDeleteDialog').close()
 $('confirmPlayerDelete').onclick=async()=>{
   const control=$('confirmPlayerDelete')
   control.disabled=true
   try{
-    const {players}=await api('lobby-players',{action:'delete',id:deletePlayerTarget})
+    const result=await api('lobby-players',deletePlayerTarget)
     $('playerDeleteDialog').close()
-    showPlayerAdmin(players)
-  }catch(e){error(e)}finally{control.disabled=false}
+    if(deletePlayerTarget.action==='reset-owner')await settings()
+    else {showPlayerAdmin(result);void loadOpponentProfiles()}
+  }catch(e){$('playerDeleteError').textContent=e.message}finally{control.disabled=false}
 }
 $('cancelRoomDelete').onclick=()=>$('deleteRoomDialog').close()
-$('deleteRoomDialog').addEventListener('close',()=>{$('deleteRoomPin').value='';deleteTarget=null})
+$('deleteRoomDialog').addEventListener('close',()=>{deleteTarget=null})
 $('confirmRoomDelete').onclick=async()=>{
   if(!deleteTarget)return
-  const target=deleteTarget,pin=$('deleteRoomPin').value.trim(),control=$('confirmRoomDelete')
-  if(!pin){$('deleteRoomError').textContent='请输入 PIN';return}
+  const target=deleteTarget,control=$('confirmRoomDelete')
   control.disabled=true
   try{
-    await api('rooms',{action:'delete',id:target.id,pin});$('deleteRoomDialog').close()
-    if(target.current&&!isPublic()){await changeTable('public');await settings()}
+    await api('rooms',{action:'delete',id:target.id,confirmed:true});$('deleteRoomDialog').close()
+    if(target.current&&!isPublic())location.reload()
     else await loadRooms()
-  }catch(e){$('deleteRoomError').textContent=e.message;$('deleteRoomPin').value=''}finally{control.disabled=false}
+  }catch(e){$('deleteRoomError').textContent=e.message}finally{control.disabled=false}
 }
 async function init(){
-  try{accept(await api('public'),true)}
+  try{accept(await api(privatePage?'table':'public'),true)}
   catch(e){error(e);setTimeout(init,2500)}
 }
 void init()
-setInterval(()=>{if(state&&(isPublic()||page==='home'||$('historyDialog').open)&&!document.hidden)void refresh()},650)
+setInterval(()=>{if(state&&!document.hidden)void refresh()},650)
 setInterval(()=>{updateClock();updateSeatCheck()},200)
 document.addEventListener('visibilitychange',()=>{if(state&&!document.hidden)void refresh()})

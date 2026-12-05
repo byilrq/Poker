@@ -196,11 +196,16 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
 }
 .table-clock.urgent { color: #ffaaa2; }
 .hero-pocket-area { position: relative; }
-#equity {
+.hero-metrics {
   position: absolute;
   left: calc(100% + 7px);
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  gap: 4px;
+  align-items: flex-start;
+}
+#equity, #potOdds {
   white-space: nowrap;
   pointer-events: auto;
   padding: 2px 7px;
@@ -211,6 +216,11 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
   color: #ffdfa0;
   background: #18392b;
   border-color: #749679;
+}
+#potOdds { color: #d4ecd2; font-variant-numeric: tabular-nums; }
+@media (max-width: 530px) {
+  .hero-metrics { flex-direction: column; gap: 3px; }
+  #equity, #potOdds { padding-inline: 5px; min-height: 25px; font-size: .74rem; }
 }
 .seat {
   position: absolute;
@@ -530,6 +540,15 @@ label { display: block; }
 form label, details label { font-size: .9rem; margin: 7px 0; color: #d6e3d7; }
 form input, form select, details input { display: block; width: 100%; margin-top: 3px; }
 fieldset { min-width: 0; }
+#chipRules .twocol { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#chipRules input { min-width: 0; }
+#buyPreview, #chipRuleStatus { display: block; }
+#privateSettings .private-setting-section { min-width: 0; }
+#privateSettings .private-setting-section + .private-setting-section { border-top: 1px solid var(--edge); margin-top: 13px; padding-top: 13px; }
+#privateSettings h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--gold); font-size: .95rem; font-weight: 600; }
+#privateSettings .twocol { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#privateSettings input, #privateSettings select { min-width: 0; }
+
 legend { padding: 0 5px; color: var(--gold); }
 .fundrow, .order { justify-content: space-between; margin: 5px 0; }
 .fundrow input { margin: 0; width: 40%; }

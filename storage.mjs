@@ -54,7 +54,37 @@ CREATE TABLE IF NOT EXISTS poker_stats(scope TEXT NOT NULL,room INTEGER NOT NULL
 export const PRIVATE_LIMIT=1
 export const PRIVATE_TABLE_NUMBER=6
 export const PRIVATE_PLAYER_ID=1
+// Historical default; live hands use the shared chip rules below.
 export const BUY_IN=2000
+const defaultChipRules={sb:defaults.sb,bb:defaults.bb,buyIn:BUY_IN,cashoutMultiple:10}
+const chipRuleKey='shared-chip-rules-v1'
+function validChipRules(r){
+  const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max
+  if(!r||!int(r.sb,1,10000)||!int(r.bb,r.sb+1,100000))throw Error('盲注无效：小盲必须小于大盲')
+  if(!int(r.buyIn,r.bb,1000000))throw Error('上桌筹码须为不少于大盲、最多 1,000,000 的整数')
+  if(!int(r.cashoutMultiple,1,1000))throw Error('落袋为安倍数须为 1 至 1000 的整数')
+  return {sb:r.sb,bb:r.bb,buyIn:r.buyIn,cashoutMultiple:r.cashoutMultiple}
+}
+// On upgrade, preserve valid custom private blinds, which now also apply to the lobby.
+const legacyChipState=db.prepare('SELECT state FROM rooms WHERE archived=0 LIMIT 1').get()
+const legacyChipSettings=legacyChipState?JSON.parse(legacyChipState.state).settings:null
+let initialChipRules=defaultChipRules
+if(legacyChipSettings){
+  try{initialChipRules=validChipRules({...defaultChipRules,sb:legacyChipSettings.sb,bb:legacyChipSettings.bb})}catch{}
+}
+db.prepare('INSERT OR IGNORE INTO app_meta VALUES(?,?)').run(chipRuleKey,JSON.stringify(initialChipRules))
+export function chipRules(){return JSON.parse(db.prepare('SELECT value FROM app_meta WHERE key=?').get(chipRuleKey).value)}
+export function setChipRules(input){
+  const rules=validChipRules(input)
+  db.prepare('UPDATE app_meta SET value=? WHERE key=?').run(JSON.stringify(rules),chipRuleKey)
+  return rules
+}
+export function cashoutReached(game,rules){
+  return Boolean(game?.result&&game.stacks.some(chips=>chips>=rules.buyIn*rules.cashoutMultiple))
+}
+export function buyInChanged(game,rules){
+  return Boolean(game&&(game.buyIn??BUY_IN)!==rules.buyIn)
+}
 export const RESET_FUNDS=1_000_000
 const replayPageSize=20
 db.exec(`CREATE TABLE IF NOT EXISTS lobby_opponent_memory(
@@ -211,7 +241,7 @@ export function lobbyStackProfile(id,period){
     WHERE bot=? AND sample=0 ORDER BY period DESC`).all(id)
   const current=period===undefined?periods[0]:periods.find(entry=>entry.period===period)
   if(period!==undefined&&!current)throw Error('这次买入记录已不可用')
-  if(!current)return {periods,period:null,opening:BUY_IN,points:[]}
+  if(!current)return {periods,period:null,opening:chipRules().buyIn,points:[]}
   const points=db.prepare(`SELECT sample AS hand,balance,balance-? AS profit FROM lobby_bot_stack_points
     WHERE bot=? AND period=? ORDER BY sample`).all(current.opening,id,current.period)
   return {...current,periods,points}

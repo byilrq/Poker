@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, playerStats, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, curve, finishedHand, listHands, markHand, roomList, removeRoom, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, playerStats, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, curve, finishedHand, listHands, markHand, roomList, removeRoom, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, chipRules, setChipRules, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
 import { visible, profiles, bots, play, valid, legal } from './poker.mjs'
 import { config, begin, reset, dueAt, privateSettings } from './table.mjs'
 import { botMove, cloudProviders, ModelError, probeModel, providers } from './opponents.mjs'
@@ -138,7 +138,7 @@ const server=createServer(async(req,res)=>{
         'Cache-Control':type==='image/png'?'public, max-age=86400':security['Cache-Control']})
       return res.end(req.method==='HEAD'?undefined:files.get(path))
     }
-    if(!['/api/table','/api/profile','/api/lobby-profile','/api/lobby-bot-profile','/api/private-bot-profile','/api/lobby-players','/api/opponent-memory','/api/lobby-rules','/api/lobby-robot-reset','/api/hands','/api/hand-logs','/api/lobby-hand-logs','/api/ai','/api/cloudflare-credentials','/api/public','/api/rooms'].includes(path)) return reply(res,404,{error:'页面不存在'})
+    if(!['/api/table','/api/profile','/api/lobby-profile','/api/lobby-bot-profile','/api/private-bot-profile','/api/lobby-players','/api/opponent-memory','/api/lobby-rules','/api/chip-rules','/api/lobby-robot-reset','/api/hands','/api/hand-logs','/api/lobby-hand-logs','/api/ai','/api/cloudflare-credentials','/api/public','/api/rooms'].includes(path)) return reply(res,404,{error:'页面不存在'})
     if(privateRoute===publicEndpoints.has(path.slice('/api/'.length)))return reply(res,404,{error:'页面不存在'})
     let session=privateRoute?privateRow():null
     if(privateRoute&&path==='/api/table'&&req.method==='GET'&&!session){
@@ -249,6 +249,9 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/lobby-robot-reset'){
       if(input.confirmed!==true)throw Error('请确认重置大厅机器人')
       return reply(res,200,requestLobbyRobotReset(input.session))
+    }
+    if(path==='/api/chip-rules'){
+      return reply(res,200,atomic(()=>setChipRules(input)))
     }
     if(path==='/api/lobby-rules'){
       atomic(()=>{

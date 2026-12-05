@@ -107,6 +107,16 @@ export function legal(g) {
   const reopened=g.last[i]===null || g.price-g.last[i]>=g.raiseSize
   return {actions:[...(call?['fold','call']:['check']),...(others&&reopened&&max>g.price?['raise']:[])],call,min,max,step:g.sb}
 }
+// The hero can only win the contribution layers up to their own total after calling.
+// Unmatched excess in a deeper side pot is not part of their pot odds.
+export function potOdds(g,observer){
+  if(!g||g.result||g.turn!==observer||g.fold[observer])return null
+  const call=legal(g).call
+  if(!call)return null
+  const cap=g.contrib[observer]+call
+  const pot=total(g.contrib.map(chips=>Math.min(chips,cap)))
+  return {pot,call,ratio:pot/call,requiredEquity:call/(pot+call)}
+}
 export function valid(o,m) {
   return o?.actions.includes(m?.action) && (m.action!=='raise' || Number.isSafeInteger(m.to)&&m.to>=o.min&&m.to<=o.max&&(m.to===o.max||m.to%o.step===0))
 }
@@ -132,5 +142,6 @@ export function visible(g,observer,tableViewer=false) {
   const spectating=tableViewer && (g.watch || (g.ids[observer]==='hero' && g.fold[observer]))
   const reveal=i=>i===observer || spectating || (g.result?.showdown&&!g.fold[i])
   return {...shown,result:tableViewer?explainedResult(g):g.result,
-    hole:hole.map((cards,i)=>reveal(i)?cards:[]),events,legal:observer===g.turn?legal(g):null}
+    hole:hole.map((cards,i)=>reveal(i)?cards:[]),events,legal:observer===g.turn?legal(g):null,
+    potOdds:tableViewer&&g.ids[observer]==='hero'?potOdds(g,observer):null}
 }

@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { db, atomic, defaults, digest, BUY_IN, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, lobbyStackProfit, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
 import { deal, legal, valid, play, visible, profiles } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
 import { archiveWorthy } from './poker-stats.mjs'
@@ -8,12 +8,11 @@ import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyP
 // One durable public table, independent of private rooms. No spectator rows.
 const BASE=['bear','owl','eagle','turtle','fox','shark']
 const HUMAN=Array.from({length:6},(_,i)=>'human'+(i+1))
-const settings={...defaults,seats:6,watch:false,provider:'local'}
+const lobbySettings=()=>({...defaults,...chipRules(),seats:6,watch:false,provider:'local'})
 const publicProfiles={...profiles,...Object.fromEntries(HUMAN.map((id,i)=>[id,{icon:'👤'+(i+1),name:'玩家 '+(i+1),style:'公共桌玩家'}]))}
 const lease=5*60*1000
 const missedHandLimit=10
 const seatCheckTime=30_000
-const robotBuyInProfitTarget=10_000
 const robotShuffleInterval=120
 const replayPageSize=20
 const initial=()=>({fundsVersion:1,hand:0,game:null,owners:Array(6).fill(null),active:Array(6).fill(null),slots:[...BASE],due:Date.now()})
@@ -32,8 +31,8 @@ const resetStatus=s=>({session:s.session??0,pending:Boolean(s.robotResetPending)
 function applyRobotReset(s,now=Date.now()){
   const g=s.game
   if(g&&g.ids.some(human)){
-    const {ids,stacks,button}=g
-    s.carryAfterReset={ids,stacks,button}
+    const {ids,stacks,button,buyIn}=g
+    s.carryAfterReset={ids,stacks,button,buyIn}
   }
   s.game=null
   s.settledAt=null
@@ -240,12 +239,14 @@ function settle(s,now){
 }
 function start(s,now){
   s.owners=s.owners.map((o,i)=>o&&(keepingSeat(s,i)||now-o.seen<lease)?o:null)
+  const settings=lobbySettings()
   const old=s.game??s.carryAfterReset, oldSlots=s.slots, oldOwners=s.active
   s.active=s.owners.map(o=>o?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
-  const resetStacks=s.active.some(player=>player&&!oldOwners.some(owner=>owner?.key===player.key&&!owner.released))
-  const robotProfitReached=old?.result&&!s.active.some(Boolean)&&old.ids.every(id=>!human(id))&&
-    old.ids.some((id,i)=>old.stacks[i]>=robotBuyInProfitTarget&&lobbyStackProfit(id,old.stacks[i])>=robotBuyInProfitTarget)
-  const resetRobotStacks=Boolean(s.carryAfterReset)||gameSession(s)!==(s.session??0)||robotProfitReached
+  // Cash out all seats only after the previous hand is settled. Account balances
+  // already include its P/L, so starting a new stack must not credit it twice.
+  const resetStacks=s.active.some(player=>player&&!oldOwners.some(owner=>owner?.key===player.key&&!owner.released))||
+    cashoutReached(old,settings)||buyInChanged(old,settings)
+  const resetRobotStacks=Boolean(s.carryAfterReset)||gameSession(s)!==(s.session??0)
   delete s.carryAfterReset
   const pool=lobbyBotFunds()
   s.slots=BASE.map((base,slot)=>s.active[slot]?HUMAN[slot]:base)
@@ -259,7 +260,7 @@ function start(s,now){
     const same=i>=0&&(!isHuman||oldOwners[slot]?.key===s.active[slot]?.key)
     const freshStack=resetStacks||(resetRobotStacks&&!isHuman)||priorBalance===0
     const carry=!freshStack&&same&&old.stacks[i]>0
-    const chips=Math.min(carry?old.stacks[i]:BUY_IN,balance)
+    const chips=Math.min(carry?old.stacks[i]:settings.buyIn,balance)
     if(!isHuman&&(!carry||chips!==old.stacks[i]))beginLobbyStackPeriod(id,chips)
     return chips
   })
@@ -271,6 +272,8 @@ function start(s,now){
     (lastSlot+1)%ids.length
   delete s.robotShufflePending
   s.game=deal({...settings,ids,stacks,button,hand:++s.hand})
+  s.game.buyIn=settings.buyIn
+  s.game.cashoutMultiple=settings.cashoutMultiple
   if(pure)s.game.clockwiseLobby=true
   s.game.session=s.session??0
   s.game.strategyEngine=strategyEngine
@@ -299,7 +302,7 @@ function snapshot(row,key,browser){
   const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s)&&
     !s.owners.some(owner=>owner&&now-owner.seen<lease)&&robotSeats.every(id=>funds[id].balance>0)?robotSeats[0]:null
   return {mode:'public',tableNumber:1,session:s.session??0,hand:s.hand,revision:row.version,
-    settings:{...settings,adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:true,notice:'',
+    settings:{...lobbySettings(),adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:true,notice:'',
     bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,
     canNext:!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,replayAvailable,seatChecksPending:checking,
     seatCheck:reserved>=0&&s.owners[reserved].checkUntil?{deadline:s.owners[reserved].checkUntil}:null,

@@ -18,7 +18,7 @@ const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
 let potValue=0,potTarget=0,potFrame,shownHand,showingResult=false
 let lobbyRanking=null,lobbyPayout=null
-let equityWorker,equityKey,equityResult,equityUnavailable=false
+let equityWorker,equityKey,equityResult,equityUnavailable=false,potOddsResult=null
 let livePot=0,replay,libraryPlayer=null,libraryBefore=null,libraryRequest=0,libraryFromReplay=false
 let cloudStatus=null,modelStatusRequest=0,credentialBusy=false,probeBusy=false
 let resetTarget=null,deletePlayerTarget=null,profileRequest=0,profileBack='home',playerAdminTimer
@@ -156,14 +156,19 @@ const percent = ratio=>Math.round(ratio*100)+'%'
 function showOdds() {
   const odds=equityResult
   $('equity').textContent=odds?'胜率 '+(odds.exact?'':'≈')+percent(odds.win):'胜率 …'
-  const lines=odds?[['独赢',odds.win],['平局',odds.tie],['平均分池份额',odds.share]]:[]
+  const lines=odds?[['独赢',percent(odds.win)],['平局',percent(odds.tie)],['平均分池份额',percent(odds.share)]]:[]
+  if(potOddsResult){
+    const p=potOddsResult
+    lines.push(['底池赔率',p.ratio.toFixed(2)+':1'],['最低跟注胜率',(p.requiredEquity*100).toFixed(1)+'%'],['可争夺底池 / 跟注',fmt(p.pot)+' / '+fmt(p.call)])
+  }else lines.push(['底池赔率','—'])
   $('odds').replaceChildren(...lines.map(([label,value])=>{
     const tile=el('div',label)
-    tile.append(el('b',percent(value)))
+    tile.append(el('b',value))
     return tile
   }))
   let note='按剩余对手随机持牌并打到摊牌估算。分池份额包含平局，边池按各自资格单独结算。'
   if(odds)note+=(odds.exact?' 已穷举河牌后所有对手底牌。':' 已模拟 '+fmt(odds.samples)+' 次。')
+  note+=' 底池赔率 = 当前可争夺底池 ÷ 跟注成本；最低跟注胜率不考虑未来下注，非行动时或无需跟注时显示 —。'
   $('oddsNote').textContent=equityUnavailable?'当前浏览器无法进行后台计算。':
     !equityKey?'本手已结束或你的座位已弃牌。':note
 }
@@ -171,10 +176,14 @@ function updateOdds(g,hero) {
   const publicTable=isPublic()
   const active=!publicTable&&g&&!g.result&&hero>=0&&!g.fold[hero]
   $('equity').hidden=!active
+  $('potOdds').hidden=!active
+  potOddsResult=active?g.potOdds:null
+  $('potOdds').textContent=potOddsResult?'赔率 '+potOddsResult.ratio.toFixed(1)+':1':'赔率 —'
+  $('potOdds').title=potOddsResult?'最低跟注胜率 '+(potOddsResult.requiredEquity*100).toFixed(1)+'%':'仅在轮到你且需要跟注时计算底池赔率'
   if(publicTable&&equityWorker){equityWorker.terminate();equityWorker=null}
   const count=active?g.ids.filter((_,i)=>i!==hero&&!g.fold[i]).length:0
   const key=count?[state.session??0,g.hand,g.hole[hero].join(''),g.board.join(''),count].join('/'):''
-  if(key===equityKey)return
+  if(key===equityKey){if($('equityDialog').open)showOdds();return}
   equityKey=key
   equityResult=null
   equityUnavailable=false
@@ -530,7 +539,12 @@ function draw() {
   showingResult=Boolean(g?.result)
   updateOdds(g,hero)
 }
-function previewBuy(){$('buyPreview').textContent='首次入座和输光后补码：2,000 筹码；动物资金不足时按可用余额入座。'}
+function previewBuy(){
+  const buyIn=Number($('buyIn').value),multiple=Number($('cashoutMultiple').value),bb=Number($('bb').value)
+  $('buyIn').min=String(Math.max(2,bb||2))
+  $('bb').min=String(Math.max(2,Number($('sb').value)+1))
+  $('buyPreview').textContent=buyIn>0&&multiple>0?'上桌筹码 '+fmt(buyIn)+'；落袋门槛 '+fmt(buyIn*multiple)+'。任一玩家达到门槛，本手结算后下一手全桌重新按买入额上桌，落袋操作不改变总资金；资金不足时沿用原有补充或限额入座规则。':'请输入有效的筹码数量与倍数。'
+}
 function providerLabel(changed=false){
   const p=$('provider').value
   cloudStatus=null
@@ -655,7 +669,8 @@ async function settings(){
   $('lobbyRuleStatus').textContent=''
   $('resetLobbyRobots').disabled=Boolean(draft.lobbyRobotReset?.pending)
   $('lobbyRobotResetStatus').textContent=draft.lobbyRobotReset?.pending?'将在本手结算后重置。':''
-  for(const k of ['sb','bb','depth','model','timeout','provider'])$(k).value=c[k]
+  for(const k of ['sb','bb','buyIn','cashoutMultiple','model','timeout','provider'])$(k).value=c[k]
+  $('chipRuleStatus').textContent=''
   $('cloudPerHand').value=c.cloudPerHand??2
   if(c.timeout===5)$('timeout').value=15
   $('adaptive').checked=c.adaptive===true
@@ -710,8 +725,23 @@ $('confirmLobbyRobotReset').onclick=async()=>{
 }
 $('form').onsubmit=e=>{
   e.preventDefault()
-  const c={...draft.settings,seats:Number($('count').value),watch:false,sb:+$('sb').value,bb:+$('bb').value,depth:+$('depth').value,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,adaptive:$('adaptive').checked,trainingEnabled:$('trainingEnabled').checked,trainingStyle:$('trainingStyle').value,cloudPerHand:+$('cloudPerHand').value}
+  const c={...draft.settings,seats:Number($('count').value),watch:false,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,adaptive:$('adaptive').checked,trainingEnabled:$('trainingEnabled').checked,trainingStyle:$('trainingStyle').value,cloudPerHand:+$('cloudPerHand').value}
   void send({action:'settings',cfgVersion:draft.cfgVersion,settings:c,botStyles:draft.botStyles},()=>{route('home');draw()})
+}
+$('chipRules').onsubmit=async e=>{
+  e.preventDefault()
+  const control=$('saveChipRules'),epoch=viewEpoch
+  control.disabled=true;error(null)
+  $('chipRuleStatus').textContent=''
+  try{
+    const rules=await api('chip-rules',Object.fromEntries(['sb','bb','buyIn','cashoutMultiple'].map(k=>[k,Number($(k).value)])))
+    if(epoch!==viewEpoch||page!=='preferences')return
+    Object.assign(draft.settings,rules)
+    Object.assign(state.settings,rules)
+    for(const [k,v] of Object.entries(rules))$(k).value=v
+    previewBuy()
+    $('chipRuleStatus').textContent='已保存 · 大厅和私人桌从下一手生效；修改买入额会重新分配桌面筹码。'
+  }catch(e){if(epoch===viewEpoch)error(e)}finally{control.disabled=false}
 }
 $('lobbyRules').onsubmit=async e=>{
   e.preventDefault()
@@ -947,7 +977,7 @@ $('profileBack').onclick=()=>{
   if(profileBack==='preferences'){void settings();return}
   route('home');draw();void refresh()
 }
-$('provider').onchange=()=>providerLabel(true);$('bb').oninput=previewBuy;$('depth').oninput=previewBuy;$('slider').oninput=showSize
+$('provider').onchange=()=>providerLabel(true);for(const id of ['sb','bb','buyIn','cashoutMultiple'])$(id).oninput=previewBuy;$('slider').oninput=showSize
 $('testModel').onclick=testModel
 $('saveCloudflare').onclick=saveAndTest
 $('useDefaultCloudflare').onclick=()=>{
@@ -992,7 +1022,7 @@ function openHistory(){
 $('history').onclick=openHistory
 $('closeHistory').onclick=()=>$('historyDialog').close()
 $('historyDialog').addEventListener('close',()=>{$('log').scrollTop=0})
-$('equity').onclick=()=>{if(!$('equityDialog').open)$('equityDialog').showModal();showOdds()}
+$('equity').onclick=$('potOdds').onclick=()=>{if(!$('equityDialog').open)$('equityDialog').showModal();showOdds()}
 $('closeEquity').onclick=()=>$('equityDialog').close()
 $('openLibrary').onclick=()=>openLibrary()
 $('profileLibrary').onclick=()=>openLibrary(profile.id)
@@ -1026,6 +1056,7 @@ $('switchTable').onclick=()=>location.assign('/')
 function joinPublic(){
   $('joinNickname').value=state.viewerIdentity?.name||localNickname||''
   $('joinTag').textContent='再次输入同一昵称，可继续使用之前的余额和战绩。'
+  $('joinBuyIn').textContent='下一手自动入座，初始筹码 '+fmt(state.settings.buyIn)+'（余额不足时按可用余额入座）。'
   error(null);$('joinDialog').showModal();$('joinNickname').focus()
 }
 $('cancelJoin').onclick=()=>$('joinDialog').close()

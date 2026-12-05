@@ -14,7 +14,7 @@ export const strategyVersion = 3
 export const profiles = {
   hero:   { icon:'闲', name:'闲', style:'你的席位' },
   turtle: { icon:'🐊', avatar:'avatars/crocodile.png', avatarVersion:3, name:'鳄', style:'紧弱', callMargin:0.105, valueMargin:0.22, valueFreq:0.48, bluffFreq:0.012, drawFreq:0.05, betPot:0.45 },
-  eagle:  { icon:'🦅', avatar:'avatars/bald-eagle.png', name:'鹰', style:'紧凶', callMargin:0.065, valueMargin:0.13, valueFreq:0.85, bluffFreq:0.045, drawFreq:0.32, betPot:0.62 },
+  eagle:  { icon:'🐍', avatar:'avatars/king-cobra.png', avatarVersion:4, name:'蛇', style:'紧凶', callMargin:0.065, valueMargin:0.13, valueFreq:0.85, bluffFreq:0.045, drawFreq:0.32, betPot:0.62 },
   bear:   { icon:'🐻', avatar:'avatars/bear.png', name:'熊', style:'松被动', callMargin:-0.105,valueMargin:0.25, valueFreq:0.34, bluffFreq:0.009, drawFreq:0.04, betPot:0.40 },
   fox:    { icon:'🦊', avatar:'avatars/fox.png', name:'狐', style:'松凶', callMargin:-0.035,valueMargin:0.12, valueFreq:0.72, bluffFreq:0.17,  drawFreq:0.65, betPot:0.65 },
   shark:  { icon:'🐯', avatar:'avatars/tiger.png', name:'虎', style:'强压', callMargin:0.005, valueMargin:0.09, valueFreq:0.94, bluffFreq:0.14,  drawFreq:0.53, betPot:0.90 },

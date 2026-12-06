@@ -468,7 +468,7 @@ function draw() {
     $('seats').replaceChildren(...slots.flatMap((slot,slotIndex)=>{
       const pos=positions[slotIndex],i=ids.indexOf(slot.id)
       if(hero>=0&&i===hero)return []
-      const canJoin=state.running&&slot.available&&!state.joined&&!state.reserved
+      const canJoin=state.running&&slot.available&&!state.joined&&!state.reserved&&state.lobbySeatOpen!==false
       const join=canJoin?joinPublic:null
       if(!slot.id){const n=button(slot.pending?'已预约':'空位',join,'seat table-6 p'+pos+' vacant');if(slot.pendingIdentity)n.title=slot.pendingIdentity.name;n.disabled=!canJoin;return [n]}
       const n=seatNode(slot.id,i,g,ids,c,awards.get(i),celebrate,pos,6,false,join,lobbyRanking?.leader??state.bankrollLeader)
@@ -504,8 +504,11 @@ function draw() {
   $('leaveSeat').hidden=!isPublic()||!state.joined
   if(isPublic()){
     if(!state.joined&&!state.reserved){
-      const available=slots.some(s=>s.available)
-      const join=button(available?'上桌':'大厅已满',joinPublic,'primary');join.disabled=!available;a.append(join)
+      const seatOpen=state.lobbySeatOpen!==false,available=slots.some(s=>s.available)
+      const join=button(!seatOpen?'暂停上桌':available?'上桌':'大厅已满',joinPublic,'primary')
+      join.disabled=!seatOpen||!available
+      if(!seatOpen)join.title='管理员已暂停大厅上桌，请稍后再试'
+      a.append(join)
     }else if(!state.joined&&state.reserved){
       $('status').textContent='已预约座位 · 下一手自动入座';a.append(button('取消预约',()=>send({action:'leave'})))
     }else{
@@ -664,9 +667,20 @@ async function settings(){
   const c=draft.settings
   $('lobbyTurnSeconds').value=draft.lobbyTurnSeconds
   $('lobbyBotDelay').value=draft.lobbyBotDelay
+  $('lobbySeatOpen').checked=draft.lobbySeatOpen!==false
   $('lobbyRuleStatus').textContent=''
-  $('resetLobbyRobots').disabled=Boolean(draft.lobbyRobotReset?.pending)
-  $('lobbyRobotResetStatus').textContent=draft.lobbyRobotReset?.pending?'将在本手结算后重置。':''
+  const lobbyReset=draft.lobbyRobotReset
+  $('resetLobbyRobots').disabled=Boolean(lobbyReset?.pending)
+  $('lobbyRobotResetStatus').textContent=lobbyReset?.pending?'将在本手结算后重置。':''
+  $('lobbyBotFunds').replaceChildren(...(draft.lobbyBots??[]).toSorted((a,b)=>b.balance-a.balance).map(({id,balance})=>{
+    const row=el('div',null,'fundrow')
+    const pending=Boolean(lobbyReset?.pending)||Boolean(lobbyReset?.bots?.includes(id))
+    const reset=button('重置',()=>openLobbyRobotReset(id))
+    reset.disabled=pending
+    row.append(avatarName(state.profiles[id]),el('b',fmt(balance),'bankroll-value'),reset)
+    if(pending)row.append(el('small','待本手结算','muted'))
+    return row
+  }))
   for(const k of ['sb','bb','buyIn','cashoutMultiple','model','timeout','provider'])$(k).value=c[k]
   $('chipRuleStatus').textContent=''
   $('cloudPerHand').value=c.cloudPerHand??2
@@ -677,7 +691,7 @@ async function settings(){
   $('cfAccount').value=''
   $('count').value=c.seats;order();providerLabel();previewBuy()
   renderBotStyles()
-  $('funds').replaceChildren(...Object.entries(draft.players).filter(([id])=>id!=='hero').map(([id,p])=>{
+  $('funds').replaceChildren(...Object.entries(draft.players).filter(([id])=>id!=='hero').toSorted((a,b)=>(b[1].balance??0)-(a[1].balance??0)).map(([id,p])=>{
     const row=el('div',null,'fundrow')
     const curve=button(null,()=>openProfile(id))
     curve.append(avatarName(state.profiles[id]))
@@ -699,24 +713,32 @@ $('cancelReset').onclick=()=>$('resetDialog').close()
 $('confirmReset').onclick=()=>{
   void send({action:'reset',id:resetTarget,cfgVersion:draft.cfgVersion},()=>{$('resetDialog').close();void settings()})
 }
-$('resetLobbyRobots').onclick=()=>{
-  $('lobbyRobotResetMessage').textContent='六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享资金曲线与统计也会保留。本手会先结算。'
+let lobbyResetTarget='all'
+function openLobbyRobotReset(id){
+  lobbyResetTarget=id??'all'
+  $('lobbyRobotResetMessage').textContent=id
+    ?state.profiles[id].name+'的总资金将在本手结算后恢复为 '+fmt(state.resetFunds)+'。只改这一只机器人的总资金，它的资金曲线、牌局统计和对手画像都会保留，其他五只不受影响。'
+    :'六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享资金曲线与统计也会保留。本手会先结算。'
   error(null)
   $('lobbyRobotResetDialog').showModal()
 }
+$('resetLobbyRobots').onclick=()=>openLobbyRobotReset(null)
 $('cancelLobbyRobotReset').onclick=()=>$('lobbyRobotResetDialog').close()
 $('confirmLobbyRobotReset').onclick=async()=>{
-  const control=$('confirmLobbyRobotReset'),epoch=viewEpoch
+  const control=$('confirmLobbyRobotReset'),epoch=viewEpoch,target=lobbyResetTarget
   if(control.disabled)return
   control.disabled=true
   error(null)
   try{
-    const status=await api('lobby-robot-reset',{confirmed:true,session:draft.lobbyRobotReset.session})
+    const status=await api('lobby-robot-reset',{confirmed:true,session:draft.lobbyRobotReset.session,
+      ...(target==='all'?{}:{bot:target})})
     if(epoch!==viewEpoch||page!=='preferences')return
     draft.lobbyRobotReset=status
-    $('resetLobbyRobots').disabled=status.pending
-    $('lobbyRobotResetStatus').textContent=status.pending?'将在本手结算后重置。':'已重置。大厅下一手为第 1 手。'
     $('lobbyRobotResetDialog').close()
+    if(target==='all'){
+      $('resetLobbyRobots').disabled=status.pending
+      $('lobbyRobotResetStatus').textContent=status.pending?'将在本手结算后重置。':'已重置。大厅下一手为第 1 手。'
+    }else void settings()
   }catch(e){if(epoch===viewEpoch)error(e)}
   finally{control.disabled=false}
 }
@@ -747,13 +769,15 @@ $('lobbyRules').onsubmit=async e=>{
   error(null)
   $('lobbyRuleStatus').textContent=''
   try{
-    const {seconds,botDelay}=await api('lobby-rules',{
-      seconds:Number($('lobbyTurnSeconds').value),botDelay:Number($('lobbyBotDelay').value)
+    const {seconds,botDelay,seatOpen}=await api('lobby-rules',{
+      seconds:Number($('lobbyTurnSeconds').value),botDelay:Number($('lobbyBotDelay').value),seatOpen:$('lobbySeatOpen').checked===true
     })
     if(epoch!==viewEpoch)return
     state.lobbyTurnSeconds=seconds
     state.lobbyBotDelay=botDelay
-    $('lobbyRuleStatus').textContent='已保存 · 从下一次行动开始生效'
+    state.lobbySeatOpen=seatOpen
+    if(draft){draft.lobbyTurnSeconds=seconds;draft.lobbyBotDelay=botDelay;draft.lobbySeatOpen=seatOpen}
+    $('lobbyRuleStatus').textContent='已保存 · 时限与间隔从下一次行动生效 · '+(seatOpen?'大厅已开放上桌':'大厅已暂停上桌')
   }catch(e){if(epoch===viewEpoch)error(e)}finally{control.disabled=false}
 }
 function chart(){
@@ -932,6 +956,7 @@ async function openProfile(id,admin=false,period){
       const own=button('我的曲线',()=>openProfile(lobby?undefined:'hero'))
       own.setAttribute('aria-pressed',String(personal||myLobby))
       const order=lobby?selected.botOrder:Object.keys(state.profiles).filter(bot=>bot!=='hero')
+        .toSorted((a,b)=>(state.players?.[b]?.balance??0)-(state.players?.[a]?.balance??0))
       chooser.replaceChildren(own,...order.map(bot=>{
         const person=state.profiles[bot]
         const choice=button(null,()=>openProfile(bot))

@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
-import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, ownerAvailable, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
-import { deal, legal, valid, play, visible, profiles } from './poker.mjs'
+import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, ownerAvailable, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbySeatOpen, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, resetLobbyBotBalance, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { deal, legal, valid, play, visible, profiles, bots } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
 import { archiveWorthy } from './poker-stats.mjs'
 import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer, resetLobbyPlayerHistory, deleteLobbyPlayer } from './lobby-players.mjs'
@@ -27,7 +27,11 @@ if(!previous.fundsVersion)db.prepare('UPDATE public_table SET version=version+1,
 function read(){const row=db.prepare('SELECT version,state FROM public_table WHERE id=1').get();return {version:row.version,s:JSON.parse(row.state)}}
 function write(row,increment=true){if(increment)row.version++;db.prepare('UPDATE public_table SET version=?,state=? WHERE id=1').run(row.version,JSON.stringify(row.s));return row}
 const gameSession=s=>s.game?.session??s.session??0
-const resetStatus=s=>({session:s.session??0,pending:Boolean(s.robotResetPending)})
+const resetStatus=s=>({session:s.session??0,pending:Boolean(s.robotResetPending),bots:[...(s.robotResetBots??[])]})
+function applyBotBalanceResets(s){
+  for(const id of s.robotResetBots??[])if(bots.includes(id))resetLobbyBotBalance(id)
+  delete s.robotResetBots
+}
 function applyRobotReset(s,now=Date.now()){
   const g=s.game
   if(g&&g.ids.some(human)){
@@ -46,6 +50,7 @@ function applyRobotReset(s,now=Date.now()){
   s.session=(s.session??0)+1
   s.hand=0
   delete s.robotResetPending
+  delete s.robotResetBots
   delete s.robotSeats
   planRobotSeats(s)
 }
@@ -61,6 +66,21 @@ export function requestLobbyRobotReset(session){
     if(session!==(s.session??0)||s.robotResetPending||(s.hand===0&&!s.game))return resetStatus(s)
     if(s.game&&!s.game.result)s.robotResetPending=true
     else applyRobotReset(s)
+    write(row)
+    return resetStatus(s)
+  })
+}
+export function requestLobbyBotReset(session,id){
+  if(!bots.includes(id))throw Error('机器人无效')
+  if(!Number.isSafeInteger(session)||session<0)throw Error('大厅重置请求无效')
+  return atomic(()=>{
+    const row=read(),s=row.s
+    if(session!==(s.session??0)||s.robotResetPending)return resetStatus(s)
+    const pending=new Set(s.robotResetBots??[])
+    if(s.game&&!s.game.result&&s.game.ids.includes(id))pending.add(id)
+    else resetLobbyBotBalance(id)
+    if(pending.size)s.robotResetBots=[...pending]
+    else delete s.robotResetBots
     write(row)
     return resetStatus(s)
   })
@@ -127,7 +147,7 @@ atomic(()=>{
   if(row.s.game?.result){
     recordHand(row.s)
     if(row.s.robotResetPending)applyRobotReset(row.s)
-    else planRobotSeats(row.s)
+    else{applyBotBalanceResets(row.s);planRobotSeats(row.s)}
     if(!row.s.settledAt)row.s.due=nextDue(row.s,Date.now())
     else row.s.due=Math.min(row.s.due,row.s.settledAt+settlementDelay(row.s.game))
   }else if(!row.s.game)planRobotSeats(row.s)
@@ -231,6 +251,7 @@ function settle(s,now){
   if(s.deletePlayersPending)clearPublicPlayers(s)
   if(s.robotResetPending)applyRobotReset(s,now)
   else{
+    applyBotBalanceResets(s)
     if(g.clockwiseLobby)s.robotHands=(s.robotHands??0)+1
     const shuffle=g.clockwiseLobby&&s.robotHands%robotShuffleInterval===0
     if(shuffle)s.robotShufflePending=true
@@ -303,7 +324,7 @@ function snapshot(row,key,browser){
     !s.owners.some(owner=>owner&&now-owner.seen<lease)&&robotSeats.every(id=>funds[id].balance>0)?robotSeats[0]:null
   return {mode:'public',tableNumber:1,session:s.session??0,hand:s.hand,revision:row.version,
     settings:{...lobbySettings(),adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:true,notice:'',
-    bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,
+    bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,lobbySeatOpen:lobbySeatOpen(),
     canNext:!checking&&waiting&&active>=0&&keepingSeat(s,active),waiting,replayId,replayAvailable,seatChecksPending:checking,
     seatCheck:reserved>=0&&s.owners[reserved].checkUntil?{deadline:s.owners[reserved].checkUntil}:null,
     viewerIdentity:member?identity({key,name:member.nickname}):null,
@@ -354,6 +375,7 @@ export function publicGet(secret){
 }
 export function publicAction(secret,input){
   if(input.action==='pause')throw Object.assign(Error('大厅牌局持续运行'),{status:403})
+  if(input.action==='join'&&!lobbySeatOpen())throw Object.assign(Error('管理员已暂停大厅上桌，请稍后再试'),{status:403})
   return atomic(()=>{
   const row=read(),s=row.s,browser=hash(secret),now=Date.now()
   if(!browser)throw Error('请刷新大厅')

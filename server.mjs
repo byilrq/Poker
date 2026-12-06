@@ -1,12 +1,12 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, finishedHand, listHands, markHand, ownerReserved, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, chipRules, setChipRules, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, token, digest, openRoom, privateRow, privateParticipants, syncFunds, botFundProfile, lobbyStackProfile, PRIVATE_TABLE_NUMBER, PRIVATE_PLAYER_ID, RESET_FUNDS, save, journal, finishedHand, listHands, markHand, ownerReserved, resetPrivatePlayerData, lobbyTurnSeconds, setLobbyTurnSeconds, lobbyBotDelay, setLobbyBotDelay, lobbySeatOpen, setLobbySeatOpen, chipRules, setChipRules, lobbyBotFunds, botStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
 import { visible, profiles, bots, play, valid, legal } from './poker.mjs'
 import { config, begin, reset, dueAt, privateSettings } from './table.mjs'
 import { botMove, cloudProviders, ModelError, probeModel, providers } from './opponents.mjs'
 import { modelStatus, modelReady, runModel } from './model-runtime.mjs'
 import { setCloudflareCredentials,clearCloudflareCredentials } from './cloudflare-credentials.mjs'
-import { publicGet, publicAction, publicTick, publicHistory, publicReplay, lobbyPlayerStatus, removePublicPlayer, requestDeletePublicPlayers, lobbyDeletePlayersPending, lobbyTableStatus, requestLobbyRobotReset } from './public-table.mjs'
+import { publicGet, publicAction, publicTick, publicHistory, publicReplay, lobbyPlayerStatus, removePublicPlayer, requestDeletePublicPlayers, lobbyDeletePlayersPending, lobbyTableStatus, requestLobbyRobotReset, requestLobbyBotReset } from './public-table.mjs'
 import { lobbyDevice, lobbyPlayers, lobbyPlayerProfile, resetLobbyOwner, deleteLobbyPlayer, LOBBY_PLAYER_LIMIT } from './lobby-players.mjs'
 import { botStylePresets } from './strategies/profiles.mjs'
 import { strategyEngine, strategyOptions, trainingDecision } from './bot-strategies.mjs'
@@ -46,6 +46,7 @@ function trainingHint(s,room){
   trainingCache.set(room,{key,hint})
   return hint
 }
+const lobbyBotList=()=>{const funds=lobbyBotFunds();return bots.map(id=>({id,balance:funds[id]?.balance??0}))}
 function snapshot(s,revision,room) {
   syncFunds(s)
   const g=s.game
@@ -55,7 +56,7 @@ function snapshot(s,revision,room) {
   const owlAI=lastOwl?.source!=='fallback'&&modelReady(room,setting)
   return {mode:'private',tableNumber:PRIVATE_TABLE_NUMBER,resetFunds:RESET_FUNDS,owlAI,revision,
     settings:{...privateSettings(s.settings),adaptive:strategyMemoryEnabled()},
-    lobbyTurnSeconds:lobbyTurnSeconds(),lobbyBotDelay:lobbyBotDelay(),cfgVersion:s.cfgVersion||0,players:s.players,profiles,running:s.running,notice:s.notice,
+    lobbyTurnSeconds:lobbyTurnSeconds(),lobbyBotDelay:lobbyBotDelay(),lobbySeatOpen:lobbySeatOpen(),lobbyBots:lobbyBotList(),cfgVersion:s.cfgVersion||0,players:s.players,profiles,running:s.running,notice:s.notice,
     providers:providers(),cloudProtected:true,openaiModel:process.env.OPENAI_MODEL||'',botStyles:botStyles(),botStyleOptions,
     strategyEngine,strategyOptions,...lobbyTableStatus(),trainingHint:trainingHint(s,room),
     game:visible(s.game,s.game?.ids.indexOf('hero')??-1,true)}
@@ -241,7 +242,8 @@ const server=createServer(async(req,res)=>{
     if(!row) return reply(res,401,{error:'请刷新后重连牌桌'})
     if(path==='/api/lobby-robot-reset'){
       if(input.confirmed!==true)throw Error('请确认重置大厅机器人')
-      return reply(res,200,requestLobbyRobotReset(input.session))
+      const status=input.bot===undefined?requestLobbyRobotReset(input.session):requestLobbyBotReset(input.session,input.bot)
+      return reply(res,200,status)
     }
     if(path==='/api/chip-rules'){
       return reply(res,200,atomic(()=>setChipRules(input)))
@@ -250,8 +252,9 @@ const server=createServer(async(req,res)=>{
       atomic(()=>{
         setLobbyTurnSeconds(input.seconds)
         if(input.botDelay!==undefined)setLobbyBotDelay(input.botDelay)
+        if(input.seatOpen!==undefined)setLobbySeatOpen(input.seatOpen===true)
       })
-      return reply(res,200,{seconds:lobbyTurnSeconds(),botDelay:lobbyBotDelay()})
+      return reply(res,200,{seconds:lobbyTurnSeconds(),botDelay:lobbyBotDelay(),seatOpen:lobbySeatOpen()})
     }
     if(path==='/api/lobby-players'){
       if(input.action==='reset-owner'&&input.confirmed===true){

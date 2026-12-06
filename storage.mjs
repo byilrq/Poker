@@ -144,6 +144,13 @@ export function setLobbyBotDelay(seconds){
   if(!Number.isFinite(seconds)||seconds<0||seconds>60)throw Error('大厅机器人间隔须为 0 至 60 秒')
   db.prepare(`INSERT INTO app_meta VALUES('lobby-bot-delay',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(seconds))
 }
+export function lobbySeatOpen(){
+  return db.prepare("SELECT value FROM app_meta WHERE key='lobby-seat-open'").get()?.value!=='0'
+}
+export function setLobbySeatOpen(open){
+  if(typeof open!=='boolean')throw Error('大厅上桌开关设置无效')
+  db.prepare(`INSERT INTO app_meta VALUES('lobby-seat-open',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(open?'1':'0')
+}
 export function botStyles(){
   const row=db.prepare("SELECT value FROM app_meta WHERE key='bot-styles'").get()
   if(!row)return defaultBotStyles
@@ -303,6 +310,11 @@ export function resetLobbyBotFunds(){
     INSERT INTO robot_fund_points SELECT 'lobby',bot,0,balance FROM lobby_bot_bankroll;
     DELETE FROM lobby_bot_stack_points;
     DELETE FROM poker_stats WHERE scope='lobby-bot' AND room=0;`)
+}
+export function resetLobbyBotBalance(id){
+  if(!bots.includes(id))throw Error('机器人无效')
+  db.prepare('UPDATE lobby_bot_bankroll SET balance=? WHERE bot=?').run(RESET_FUNDS,id)
+  recordFunds('lobby',id,RESET_FUNDS)
 }
 export function reserveBots(key,g){
   for(const [i,id] of g.ids.entries())if(bots.includes(id)){

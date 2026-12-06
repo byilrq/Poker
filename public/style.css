@@ -21,7 +21,7 @@ main:has(#home:not([hidden])) {
   display: flex;
   flex-direction: column;
 }
-header, .title, nav, #actions, .fundrow, .order, #chartType {
+header, .title, nav, #actions, .fundrow, .order {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -567,9 +567,7 @@ legend { padding: 0 5px; color: var(--gold); }
 #probeStatus { color: var(--gold); }
 #probeStatus:empty, #modelStats:empty { display: none; }
 .wide { width: 100%; margin: 4px 0; }
-.chart canvas { width: 100%; height: auto; }
-#chartType { margin: 8px 0; }
-#chartPeriodPicker { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.chart canvas { width: 100%; height: auto; margin-top: 8px; }
 .chosen { border-color: var(--gold); }
 #metrics div { background: #17291f; border-radius: 10px; padding: 10px; color: var(--dim); font-size: .87rem; }
 #metrics b { display: block; color: #f0e7d4; font-size: 1.15rem; }

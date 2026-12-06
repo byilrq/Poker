@@ -13,7 +13,7 @@ const modelReasons={credentials:'尚未配置云端凭据',credentials_unreadabl
   invalid_move:'返回动作无效',daily_limit:'今日调用上限已到',hand_limit:'本手调用上限已到',probe_limit:'今日测试次数已到'}
 let localNickname;try{localNickname=localStorage.getItem('poker.publicNickname')}catch{}
 function rememberNickname(name){localNickname=name;try{localStorage.setItem('poker.publicNickname',name)}catch{}}
-let state,page='home',busy=false,reading=false,draft,profile,axis='profit',viewEpoch=0,receivedAt=0
+let state,page='home',busy=false,reading=false,draft,profile,viewEpoch=0,receivedAt=0
 const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
 let potValue=0,potTarget=0,potFrame,shownHand,showingResult=false
@@ -758,25 +758,19 @@ $('lobbyRules').onsubmit=async e=>{
 }
 function chart(){
   if(!profile)return
-  const tableStack=axis==='profit'?profile.tableStack:null
-  const points=tableStack?.points??profile.points,canvas=$('chart'),ctx=canvas.getContext('2d')
+  const points=profile.points,canvas=$('chart'),ctx=canvas.getContext('2d')
   const w=canvas.width,h=canvas.height,pad=36
-  $('chartPeriodPicker').hidden=!tableStack?.periods.length
-  for(const b of $('chartType').children)b.classList.toggle('chosen',b.dataset.type===axis)
   ctx.clearRect(0,0,w,h)
   if(!points.length){$('chartCaption').textContent='等待机器人买入筹码';return}
   let min=Infinity,max=-Infinity
-  for(const point of points){min=Math.min(min,point[axis]);max=Math.max(max,point[axis])}
+  for(const point of points){min=Math.min(min,point.balance);max=Math.max(max,point.balance)}
   const range=max-min||1
   const start=points[0].hand,end=points.at(-1).hand
-  const x=p=>pad+(w-pad*2)*(p.hand-start)/(end-start||1),y=p=>max===min?h/2:h-pad-(p[axis]-min)/range*(h-2*pad)
+  const x=p=>pad+(w-pad*2)*(p.hand-start)/(end-start||1),y=p=>max===min?h/2:h-pad-(p.balance-min)/range*(h-2*pad)
   ctx.strokeStyle='#3a5143';ctx.beginPath();ctx.moveTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke()
   ctx.strokeStyle='#eac77d';ctx.lineWidth=4;ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(x(p),y(p)):ctx.moveTo(x(p),y(p)));ctx.stroke()
   const last=points.at(-1);ctx.fillStyle='#eac77d';ctx.beginPath();ctx.arc(x(last),y(last),5,0,Math.PI*2);ctx.fill()
-  const delta=last.profit
-  $('chartCaption').textContent=tableStack?'买入 '+fmt(tableStack.opening)+' 筹码 · 本期盈亏 '+(delta>0?'+':'')+fmt(delta):
-    axis==='balance'?'初始总资金 '+fmt(points[0].balance)+' · 当前总资金 '+fmt(last.balance):
-      '净变化范围 '+fmt(min)+' 至 '+fmt(max)+' 筹码'
+  $('chartCaption').textContent='初始总资金 '+fmt(points[0].balance)+' · 当前总资金 '+fmt(last.balance)
 }
 async function loadLibrary(append=false) {
   const request=++libraryRequest
@@ -924,18 +918,13 @@ async function openProfile(id,admin=false,period){
     }
     $('profileLibrary').hidden=!personal
     const data={
-      '总资金':fmt(p.balance),[personal?'本期净收益':'余额变化']:selected.tableStack?
-        (selected.tableStack.points.length?fmt(selected.tableStack.points.at(-1).profit):'—'):fmt(p.profit),
-      '总手数':fmt(p.hands??s?.hands??0),'统计手数':fmt(s?.hands??0),
+      '总资金':fmt(p.balance),
+      '总手数':fmt(p.hands??s?.hands??0),
       'VPIP 入池率':ratio(s?.vpip,s?.hands),'PFR 翻前加注率':ratio(s?.pfr,s?.hands),
       'WTSD 见翻牌后摊牌':ratio(s?.showdowns,s?.flops),'W$SD 摊牌赢池率':ratio(s?.showdownWins,s?.showdowns),
       'AFq 翻后攻击频率':ratio(s?.aggression,s?.aggressionActions),
       'bb/100':s?.hands?(100*s.netBB/s.hands).toFixed(1):'—',
     }
-    $('chartType').querySelector('[data-type="profit"]').textContent=personal?'净收益':'余额变化'
-    $('chartPeriod').replaceChildren(...(selected.tableStack?.periods??[]).map(({period,opening},i)=>
-      new Option((i===0?'本次买入':'买入批次 '+period)+' · '+fmt(opening)+' 筹码',period)))
-    if(selected.tableStack?.period!==null&&selected.tableStack?.period!==undefined)$('chartPeriod').value=String(selected.tableStack.period)
     $('metrics').replaceChildren(...Object.entries(data).map(([k,v])=>{const div=el('div',k);div.append(el('b',v));return div}))
     const chooser=$('robotProfiles')
     chooser.hidden=admin
@@ -1034,8 +1023,6 @@ $('closeReplay').onclick=()=>{if(libraryFromReplay)openLibrary(libraryPlayer,tru
 $('replayList').onclick=()=>openLibrary(libraryFromReplay?libraryPlayer:null,libraryFromReplay)
 for(const [id,step] of [['less',-1],['more',1]])$(id).onclick=()=>{const input=$('slider');input.value=Number(input.value)+step;showSize()}
 for(const b of document.querySelectorAll('.back'))b.onclick=()=>{route('home');draw();void refresh()}
-for(const b of $('chartType').children)b.onclick=()=>{axis=b.dataset.type;chart()}
-$('chartPeriod').onchange=()=>{if(profile?.tableStack)void openProfile(profile.id,false,$('chartPeriod').value)}
 function updateClock(){
   const g=state?.game,clock=$('turnClock'),next=$('nextHandClock')
   const show=isPublic()&&!state.seatChecksPending

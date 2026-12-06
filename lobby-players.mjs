@@ -7,6 +7,10 @@ CREATE TABLE IF NOT EXISTS lobby_devices(browser TEXT PRIMARY KEY,player INTEGER
 CREATE TABLE IF NOT EXISTS lobby_points(player INTEGER NOT NULL REFERENCES lobby_players(id) ON DELETE CASCADE,
   sample INTEGER NOT NULL,balance INTEGER NOT NULL,PRIMARY KEY(player,sample));
 `)
+// Every player carries a cumulative won/lost total; the balance in lobby_players is
+// bookkeeping that may go negative, because seats always buy in.
+if(!db.prepare('PRAGMA table_info(lobby_players)').all().some(c=>c.name==='net'))
+  db.prepare('ALTER TABLE lobby_players ADD COLUMN net INTEGER NOT NULL DEFAULT 0').run()
 
 export const LOBBY_PLAYER_LIMIT=30
 export const PRIVATE_PLAYER_NAME='闲'
@@ -27,8 +31,8 @@ export function lobbyDevice(key){
 export function firstLobbyBrowser(id){
   return db.prepare('SELECT browser FROM lobby_devices WHERE player=? ORDER BY rowid LIMIT 1').get(id)?.browser
 }
-function addPoint(id,balance){
-  db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(id,balance,id)
+function addPoint(id,value){
+  db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(id,value,id)
 }
 function availablePlayerId(){
   const occupied=new Set(db.prepare('SELECT id FROM lobby_players').all().map(row=>row.id))
@@ -86,7 +90,7 @@ atomic(()=>{
   if(!lobbyPlayer(PRIVATE_PLAYER_ID)){
     db.prepare('INSERT INTO lobby_players(id,nickname,nickname_key,balance) VALUES(?,?,?,?)')
       .run(PRIVATE_PLAYER_ID,PRIVATE_PLAYER_NAME,PRIVATE_PLAYER_NAME,RESET_FUNDS)
-    addPoint(PRIVATE_PLAYER_ID,RESET_FUNDS)
+    addPoint(PRIVATE_PLAYER_ID,0)
   }
   db.exec("INSERT INTO app_meta VALUES('reserved-private-owner-v1','1')")
 })
@@ -111,7 +115,7 @@ export function claimLobbyPlayer(key,name,legacy=false){
     player=free??db.prepare('SELECT max(id)+1 id FROM lobby_players').get().id
     db.prepare('INSERT INTO lobby_players(id,nickname,nickname_key,balance) VALUES(?,?,?,?)')
       .run(player,name,nameKey(name),RESET_FUNDS)
-    addPoint(player,RESET_FUNDS)
+    addPoint(player,0)
   }
   db.prepare(`INSERT INTO lobby_devices VALUES(?,?) ON CONFLICT(browser) DO UPDATE SET player=excluded.player`).run(key,player)
   return player
@@ -123,45 +127,42 @@ export function migrateLobbyPlayer(key,name){
   return claimLobbyPlayer(key,duplicate?[...name].slice(0,5).join('')+'-'+key.slice(0,6):name,true)
 }
 export function settleLobbyPlayer(id,delta){
-  if(id===PRIVATE_PLAYER_ID)return settleOwner(delta,'lobby')
-  const balance=db.prepare('UPDATE lobby_players SET balance=balance+?,hands=hands+1 WHERE id=? RETURNING balance').get(delta,id)?.balance
-  if(balance===undefined)return
-  addPoint(id,balance)
-  if(balance<=0){
-    db.prepare('UPDATE lobby_players SET balance=?,refills=refills+1 WHERE id=?').run(RESET_FUNDS,id)
-    addPoint(id,RESET_FUNDS)
-  }
+  if(id===PRIVATE_PLAYER_ID)return settleOwner(delta)
+  const {net}=db.prepare(`UPDATE lobby_players SET balance=balance+?,net=net+?,hands=hands+1
+    WHERE id=? RETURNING net`).get(delta,delta,id)
+  if(net===undefined)return
+  addPoint(id,net)
 }
 export function resetLobbyPlayerHistory(){
   db.prepare('DELETE FROM lobby_points WHERE player<>?').run(PRIVATE_PLAYER_ID)
-  db.prepare('INSERT INTO lobby_points SELECT id,0,balance FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
-  db.prepare('UPDATE lobby_players SET hands=0,refills=0 WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  db.prepare('INSERT INTO lobby_points SELECT id,0,0 FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
+  db.prepare('UPDATE lobby_players SET hands=0,refills=0,net=0 WHERE id<>?').run(PRIVATE_PLAYER_ID)
   db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player<>?").run(String(PRIVATE_PLAYER_ID))
 }
 export function lobbyPlayers(){
-  return db.prepare('SELECT id,nickname,balance,hands,refills,created FROM lobby_players ORDER BY id').all()
+  return db.prepare('SELECT id,nickname,balance,net,hands,refills,created FROM lobby_players ORDER BY id').all()
     .map(row=>({...row,tag:playerTag(row.id)}))
 }
 export function lobbyPlayerProfile(id){
   const row=lobbyPlayer(id)
   if(!row)throw Error('玩家不存在')
-  const opening=db.prepare('SELECT balance FROM lobby_points WHERE player=? AND sample=0').get(id).balance
   const samples=db.prepare('SELECT max(sample) AS last FROM lobby_points WHERE player=?').get(id).last
   const bucket=Math.max(1,Math.ceil((samples+1)/120))
   const points=db.prepare(`WITH ranked AS (
     SELECT sample AS hand,balance,row_number() OVER (PARTITION BY sample/? ORDER BY balance,sample) AS low,
       row_number() OVER (PARTITION BY sample/? ORDER BY balance DESC,sample DESC) AS high
     FROM lobby_points WHERE player=?
-  ) SELECT hand,balance,balance-? AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (0,?) ORDER BY hand`)
-    .all(bucket,bucket,id,opening,samples)
-  return {id,nickname:row.nickname,tag:playerTag(id),player:{balance:row.balance,profit:row.balance-opening,hands:row.hands,refills:row.refills},
+  ) SELECT hand,balance,balance AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (0,?) ORDER BY hand`)
+    .all(bucket,bucket,id,samples)
+  return {id,nickname:row.nickname,tag:playerTag(id),series:'net',
+    player:{balance:row.balance,profit:row.net??0,hands:row.hands,refills:row.refills},
     stats:playerStats('lobby-human',0,id),points}
 }
 export function resetLobbyOwner(){
-  db.prepare('UPDATE lobby_players SET balance=?,hands=0,refills=0 WHERE id=?').run(RESET_FUNDS,PRIVATE_PLAYER_ID)
+  db.prepare('UPDATE lobby_players SET balance=?,hands=0,refills=0,net=0 WHERE id=?').run(RESET_FUNDS,PRIVATE_PLAYER_ID)
   db.prepare('DELETE FROM lobby_points WHERE player=?').run(PRIVATE_PLAYER_ID)
   db.prepare("DELETE FROM poker_stats WHERE scope='lobby-human' AND room=0 AND player=?").run(String(PRIVATE_PLAYER_ID))
-  addPoint(PRIVATE_PLAYER_ID,RESET_FUNDS)
+  addPoint(PRIVATE_PLAYER_ID,0)
 }
 export function deleteLobbyPlayer(id){
   if(!Number.isSafeInteger(id)||id<2)throw Error('闲 #0001 是管理员，只能重置')

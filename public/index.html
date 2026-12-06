@@ -4,7 +4,7 @@
 <header><h1>闲 <i>Poker</i></h1><nav aria-label="牌桌菜单">
   <button id="switchTable" type="button" aria-label="返回大厅，大厅桌有 0 位真人" hidden>大厅 <span id="lobbyHumanCount" aria-hidden="true">0</span></button>
   <button id="history" aria-label="本手记录" title="本手记录" aria-haspopup="dialog"><span class="nav-icon icon-history" aria-hidden="true"></span></button>
-  <button id="stats" aria-label="资金曲线" title="资金曲线"><span class="nav-icon icon-chart" aria-hidden="true"><i></i><i></i><i></i></span></button>
+  <button id="stats" aria-label="盈亏曲线" title="盈亏曲线"><span class="nav-icon icon-chart" aria-hidden="true"><i></i><i></i><i></i></span></button>
   <button id="settings" aria-label="设置" title="设置" hidden><span class="nav-icon icon-settings" aria-hidden="true">⚙</span></button>
 </nav></header>
 <section class="tablePage" id="home">
@@ -47,7 +47,7 @@
 <form id="form"><fieldset id="privateSettings"><legend>私人桌设置</legend>
 <section class="private-setting-section"><label>私人桌人数<select id="count"><option value="2">2 人桌</option><option value="4">4 人桌</option><option value="6">6 人桌</option></select></label></section>
 <section class="private-setting-section"><h3 id="owlProviderLegend">鸮的出牌方式 · 仅私人桌</h3>
-<label>出牌方式<select id="provider"><option value="local">本地策略</option><option value="cloudflare">Cloudflare Workers AI</option><option value="openai">OpenAI</option></select></label>
+<label>出牌方式<select id="provider"><option value="local">本地策略</option><option value="cloudflare">Cloudflare Workers AI</option></select></label>
 <div id="aiOpts">
 <div id="cfCredentials" hidden>
   <label>Cloudflare Account ID<input id="cfAccount" type="text" maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
@@ -74,9 +74,9 @@
 
 </section>
 <dialog id="joinDialog" aria-labelledby="joinTitle"><div class="title"><h2 id="joinTitle">加入公共桌</h2><button id="cancelJoin" type="button">取消</button></div><label>昵称（最多 12 个字符）<input id="joinNickname" type="text" maxlength="24" autocomplete="off" placeholder="玩家"></label><small id="joinTag"></small><p class="muted" id="joinBuyIn">下一手自动入座。</p><div class="dialog-actions"><button id="confirmJoin" type="button" class="primary">确认落座</button></div></dialog>
-<dialog id="nicknameChartDialog" aria-labelledby="nicknameChartTitle"><form id="nicknameChartForm"><div class="title"><h2 id="nicknameChartTitle">查看我的资金曲线</h2><button id="cancelNicknameChart" type="button">取消</button></div><label>昵称<input id="nicknameChart" type="text" maxlength="24" autocomplete="off" required></label><div class="dialog-actions"><button type="submit" class="primary">查看</button></div></form></dialog>
+<dialog id="nicknameChartDialog" aria-labelledby="nicknameChartTitle"><form id="nicknameChartForm"><div class="title"><h2 id="nicknameChartTitle">查看我的盈亏曲线</h2><button id="cancelNicknameChart" type="button">取消</button></div><label>昵称<input id="nicknameChart" type="text" maxlength="24" autocomplete="off" required></label><div class="dialog-actions"><button type="submit" class="primary">查看</button></div></form></dialog>
 <dialog id="resetDialog" aria-labelledby="resetTitle"><div class="title"><h2 id="resetTitle">重置资金</h2><button id="cancelReset" type="button" autofocus>取消</button></div><p id="resetMessage"></p><div class="dialog-actions"><button id="confirmReset" type="button" class="danger">确认重置</button></div></dialog>
 <dialog id="lobbyRobotResetDialog" aria-labelledby="lobbyRobotResetTitle"><div class="title"><h2 id="lobbyRobotResetTitle">重置大厅机器人</h2><button id="cancelLobbyRobotReset" type="button" autofocus>取消</button></div><p id="lobbyRobotResetMessage"></p><div class="dialog-actions"><button id="confirmLobbyRobotReset" type="button" class="danger">确认重置</button></div></dialog>
 <dialog id="playerDeleteDialog" aria-labelledby="playerDeleteTitle"><div class="title"><h2 id="playerDeleteTitle">删除真人玩家</h2><button id="cancelPlayerDelete" type="button" autofocus>取消</button></div><p id="playerDeleteMessage"></p><small id="playerDeleteError" role="alert"></small><div class="dialog-actions"><button id="confirmPlayerDelete" type="button" class="danger">永久删除</button></div></dialog>
-<section id="profile" hidden><div class="title"><h2 id="who"></h2><button id="profileBack" type="button">返回</button></div><div id="metrics"></div><div class="chart"><h3>总资金曲线</h3><canvas id="chart" width="640" height="240" aria-label="玩家资金曲线"></canvas><small id="chartCaption"></small></div><nav id="robotProfiles" aria-label="机器人资金曲线" hidden></nav><button id="profileLibrary" class="wide">查看牌谱</button></section>
+<section id="profile" hidden><div class="title"><h2 id="who"></h2><button id="profileBack" type="button">返回</button></div><div id="metrics"></div><div class="chart"><h3 id="chartTitle">累计盈亏曲线</h3><canvas id="chart" width="640" height="240" aria-label="盈亏曲线"></canvas><small id="chartCaption"></small></div><nav id="robotProfiles" aria-label="机器人盈亏曲线" hidden></nav><button id="profileLibrary" class="wide">查看牌谱</button></section>
 <p id="error" role="alert" hidden></p></main></body></html>

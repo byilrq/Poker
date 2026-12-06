@@ -12,5 +12,5 @@ export const botStylePresets = {
 }
 
 export const defaultBotStyles = {
-  turtle:'tight', eagle:'tight', bear:'balanced', fox:'loose', shark:'loose', owl:'balanced',
+  turtle:'tight', eagle:'tight', bear:'balanced', fox:'loose', tiger:'loose', owl:'balanced',
 }

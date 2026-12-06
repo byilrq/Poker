@@ -17,7 +17,7 @@ export const profiles = {
   eagle:  { icon:'🐍', avatar:'avatars/king-cobra.png', avatarVersion:4, name:'蛇', style:'紧凶', callMargin:0.065, valueMargin:0.13, valueFreq:0.85, bluffFreq:0.045, drawFreq:0.32, betPot:0.62 },
   bear:   { icon:'🐻', avatar:'avatars/bear.png', name:'熊', style:'松被动', callMargin:-0.105,valueMargin:0.25, valueFreq:0.34, bluffFreq:0.009, drawFreq:0.04, betPot:0.40 },
   fox:    { icon:'🦊', avatar:'avatars/fox.png', name:'狐', style:'松凶', callMargin:-0.035,valueMargin:0.12, valueFreq:0.72, bluffFreq:0.17,  drawFreq:0.65, betPot:0.65 },
-  shark:  { icon:'🐯', avatar:'avatars/tiger.png', name:'虎', style:'强压', callMargin:0.005, valueMargin:0.09, valueFreq:0.94, bluffFreq:0.14,  drawFreq:0.53, betPot:0.90 },
+  tiger:  { icon:'🐯', avatar:'avatars/tiger.png', avatarVersion:1, name:'虎', style:'强压', callMargin:0.005, valueMargin:0.09, valueFreq:0.94, bluffFreq:0.14,  drawFreq:0.53, betPot:0.90 },
   owl:    { icon:'🦉', avatar:'avatars/owl.png', avatarVersion:3, name:'鸮', style:'均衡', callMargin:0.020, valueMargin:0.14, valueFreq:0.68, bluffFreq:0.065, drawFreq:0.37, betPot:0.58 },
 }
 
@@ -34,15 +34,19 @@ export function decisionTendencies(view,id) {
 }
 
 function localDecision(view,preset,tendencies,random,deadline,context){
-  if(preset.engine==='fullhouse'&&view.ids.length===6&&performance.now()<deadline)
-    return {move:fullhouseMove(view,random),style:preset.style}
+  if(preset.engine==='fullhouse'&&view.ids.length===6&&performance.now()<deadline){
+    const report={engine:'fullhouse'}
+    const move=fullhouseMove(view,random,report)
+    return {move,style:preset.style,report}
+  }
   let report
   if(preset.engine==='metacap'){
     report={engine:'metacap'}
     const move=metacapMove(view,deadline,context,report)
     if(move)return {move,style:preset.style,report:{engine:'metacap'}}
     report.engine='weighted-tight'
-  }
+  }else if(preset.engine==='fullhouse')
+    report={engine:'weighted-balanced',reason:view.ids.length!==6?'not-6max':'over-budget'}
   const fallback=preset.engine==='fullhouse'?botStylePresets.balanced:
     preset.engine==='metacap'?botStylePresets.tight:preset
   return {move:weightedMove(view,preset,tendencies,random,deadline,report),style:fallback.style,report}

@@ -46,7 +46,7 @@ function trainingHint(s,room){
   trainingCache.set(room,{key,hint})
   return hint
 }
-const lobbyBotList=()=>{const funds=lobbyBotFunds();return bots.map(id=>({id,balance:funds[id]?.balance??0}))}
+const lobbyBotList=()=>{const funds=lobbyBotFunds();return bots.map(id=>({id,net:funds[id]?.net??0}))}
 function snapshot(s,revision,room) {
   syncFunds(s)
   const g=s.game
@@ -167,11 +167,11 @@ const server=createServer(async(req,res)=>{
           profile={...botFundProfile(id,'lobby'),botStyle:botStyleOptions[botStyles()[id]],
             tableStack:lobbyStackProfile(id,period===null?undefined:handNumber(period))}
         }else{
-          if(url.searchParams.has('id'))return reply(res,403,{error:'大厅仅提供当前昵称的资金曲线'})
+          if(url.searchParams.has('id'))return reply(res,403,{error:'大厅仅提供当前昵称的盈亏曲线'})
           profile=lobbyPlayerProfile(player)
         }
         const balances=lobbyBotFunds()
-        const botOrder=bots.toSorted((a,b)=>balances[b].balance-balances[a].balance)
+        const botOrder=bots.toSorted((a,b)=>balances[b].net-balances[a].net)
         return reply(res,200,{...profile,botOrder})
       }
       if(path==='/api/lobby-hand-logs'){
@@ -231,7 +231,7 @@ const server=createServer(async(req,res)=>{
       }
       if(path==='/api/profile') {
         const id=url.searchParams.get('id')
-        if(id!=='hero') return reply(res,403,{error:'私人桌仅提供自己的资金曲线'})
+        if(id!=='hero') return reply(res,403,{error:'私人桌仅提供自己的盈亏曲线'})
         return reply(res,200,{...lobbyPlayerProfile(PRIVATE_PLAYER_ID),id:'hero'})
       }
       return reply(res,200,snapshot(s,row.version,row.id))

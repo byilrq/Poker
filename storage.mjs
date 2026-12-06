@@ -31,7 +31,7 @@ export function atomic(fn) {
 }
 export const token=()=>randomBytes(24).toString('hex')
 export const digest=value=>createHash('sha256').update(value).digest('hex')
-export const defaults={seats:4,watch:false,sb:10,bb:20,depth:100,lineup:['owl',...bots.filter(b=>b!=='owl')],provider:'local',model:'@cf/meta/llama-3.3-70b-instruct-fp8-fast',timeout:15,cloudPerHand:2,trainingEnabled:false,trainingStyle:'balanced'}
+export const defaults={seats:6,watch:false,sb:10,bb:20,depth:100,lineup:['owl',...bots.filter(b=>b!=='owl')],provider:'local',model:'@cf/meta/llama-3.3-70b-instruct-fp8-fast',timeout:15,cloudPerHand:2,trainingEnabled:false,trainingStyle:'balanced'}
 export function initial() {
   return {settings:structuredClone(defaults),players:Object.fromEntries(Object.keys(profiles).map(id=>[id,{balance:20000,epoch:1,hands:0,vpip:0,pfr:0,profit:0,netBB:0}])), game:null,hand:0,running:false,newTable:true,notice:''}
 }
@@ -51,6 +51,28 @@ CREATE TABLE IF NOT EXISTS lobby_bot_stack_points(bot TEXT NOT NULL,period INTEG
   sample INTEGER NOT NULL,balance INTEGER NOT NULL,PRIMARY KEY(bot,period,sample));
 CREATE TABLE IF NOT EXISTS poker_stats(scope TEXT NOT NULL,room INTEGER NOT NULL,player TEXT NOT NULL,data TEXT NOT NULL,
   PRIMARY KEY(scope,room,player));`)
+// Balances are bookkeeping now: every seat always buys in, so a balance may go negative
+// and the cumulative total is the only performance number. Rebuild the two bankroll
+// tables without CHECK(balance>=0), then give every subject a `net` column.
+for(const name of ['bot_bankroll','lobby_bot_bankroll']){
+  const table=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name)
+  if(!table||!table.sql.includes('CHECK(balance>=0)'))continue
+  const columns=table.sql.slice(table.sql.indexOf('(')+1,table.sql.lastIndexOf(')')).replaceAll(' CHECK(balance>=0)','')
+  db.exec('PRAGMA foreign_keys=OFF')
+  db.exec('BEGIN IMMEDIATE')
+  db.exec(`CREATE TABLE ${name}_rebuilt(${columns});`)
+  db.exec(`INSERT INTO ${name}_rebuilt SELECT * FROM ${name};`)
+  db.exec(`DROP TABLE ${name};ALTER TABLE ${name}_rebuilt RENAME TO ${name};`)
+  db.exec('COMMIT')
+  db.exec('PRAGMA foreign_keys=ON')
+}
+for(const name of ['bot_bankroll','lobby_bot_bankroll'])
+  if(!db.prepare(`PRAGMA table_info(${name})`).all().some(c=>c.name==='net'))
+    db.prepare(`ALTER TABLE ${name} ADD COLUMN net INTEGER NOT NULL DEFAULT 0`).run()
+if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lobby_bot_profit'").get()){
+  db.exec(`UPDATE lobby_bot_bankroll SET net=coalesce((SELECT net FROM lobby_bot_profit
+    WHERE lobby_bot_profit.bot=lobby_bot_bankroll.bot),net);DROP TABLE lobby_bot_profit;`)
+}
 export const PRIVATE_LIMIT=1
 export const PRIVATE_TABLE_NUMBER=6
 export const PRIVATE_PLAYER_ID=1
@@ -187,7 +209,7 @@ export function metaSecret(){db.prepare('INSERT OR IGNORE INTO app_meta VALUES(?
 atomic(()=>{
   if(db.prepare('SELECT count(*) n FROM bot_bankroll').get().n)return
   const row=privateRow(),s=row&&JSON.parse(row.state)
-  for(const id of bots)db.prepare('INSERT INTO bot_bankroll VALUES(?,?)').run(id,Math.max(0,s?.players?.[id]?.balance??20000))
+  for(const id of bots)db.prepare('INSERT INTO bot_bankroll(bot,balance) VALUES(?,?)').run(id,Math.max(0,s?.players?.[id]?.balance??20000))
   const g=s?.game
   if(g&&!g.result)for(const [i,id] of g.ids.entries())if(bots.includes(id)){
     const amount=g.initial[i];if(amount>0){
@@ -198,16 +220,21 @@ atomic(()=>{
 })
 atomic(()=>{
   const oldPublicBuyIn=db.prepare("SELECT amount FROM bot_reservations WHERE table_key='public' AND bot=?")
+  for(const id of bots)db.prepare('INSERT OR IGNORE INTO bot_bankroll(bot,balance) VALUES(?,20000)').run(id)
   for(const id of bots){
     const opening=Math.max(RESET_FUNDS,oldPublicBuyIn.get(id)?.amount??0)
-    db.prepare('INSERT OR IGNORE INTO lobby_bot_bankroll VALUES(?,?)').run(id,opening)
+    db.prepare('INSERT OR IGNORE INTO lobby_bot_bankroll(bot,balance) VALUES(?,?)').run(id,opening)
   }
-  db.exec(`INSERT OR IGNORE INTO robot_fund_points SELECT 'private',bot,0,balance FROM bot_bankroll;
-    INSERT OR IGNORE INTO robot_fund_points SELECT 'lobby',bot,0,balance FROM lobby_bot_bankroll;
+  db.exec(`INSERT OR IGNORE INTO robot_fund_points SELECT 'private',bot,0,net FROM bot_bankroll;
+    INSERT OR IGNORE INTO robot_fund_points SELECT 'lobby',bot,0,net FROM lobby_bot_bankroll;
     DELETE FROM bot_reservations WHERE table_key='public';`)
 })
-export function botFunds(){return Object.fromEntries(db.prepare(`SELECT b.bot,b.balance,coalesce(sum(r.amount),0) committed FROM bot_bankroll b LEFT JOIN bot_reservations r ON r.bot=b.bot GROUP BY b.bot`).all().map(({bot,balance,committed})=>[bot,{balance,committed,available:balance-committed}]))}
-export function lobbyBotFunds(){return Object.fromEntries(db.prepare('SELECT bot,balance FROM lobby_bot_bankroll').all().map(({bot,balance})=>[bot,{balance}]))}
+export function botFunds(){return Object.fromEntries(db.prepare(`SELECT b.bot,b.balance,b.net,coalesce(sum(r.amount),0) committed FROM bot_bankroll b LEFT JOIN bot_reservations r ON r.bot=b.bot GROUP BY b.bot`).all().map(({bot,balance,net,committed})=>[bot,{balance,net,committed,available:balance-committed}]))}
+// `net` is the cumulative won/lost total and the only performance number. `balance` is
+// bookkeeping that may go negative, because seats always buy in regardless of it.
+export function lobbyBotFunds(){return Object.fromEntries(db.prepare('SELECT bot,balance,net FROM lobby_bot_bankroll')
+  .all().map(({bot,balance,net})=>[bot,{balance,net}]))}
+export function lobbyBotNet(id){return db.prepare('SELECT net FROM lobby_bot_bankroll WHERE bot=?').get(id)?.net??0}
 export function ownerBalance(){
   const row=db.prepare('SELECT balance FROM lobby_players WHERE id=?').get(PRIVATE_PLAYER_ID)
   if(!row)throw Error('管理员账号不存在')
@@ -226,24 +253,22 @@ export function ownerReserved(table){
   if(!g||g.result)return 0
   return g.ids.reduce((n,id,i)=>n+(id.startsWith('human')&&s.active[Number(id.slice(5))-1]?.key===PRIVATE_PLAYER_ID?g.initial[i]:0),0)
 }
-export function ownerAvailable(table){return Math.max(0,ownerBalance()-ownerReserved(table==='private'?'lobby':'private'))}
-export function recordOwnerPoint(balance){
-  db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(PRIVATE_PLAYER_ID,balance,PRIVATE_PLAYER_ID)
+export function ownerNet(){return db.prepare('SELECT net FROM lobby_players WHERE id=?').get(PRIVATE_PLAYER_ID)?.net??0}
+export function recordOwnerPoint(value){
+  db.prepare(`INSERT INTO lobby_points SELECT ?,coalesce(max(sample)+1,0),? FROM lobby_points WHERE player=?`).run(PRIVATE_PLAYER_ID,value,PRIVATE_PLAYER_ID)
 }
-export function settleOwner(delta,table){
-  const {balance}=db.prepare('UPDATE lobby_players SET balance=balance+?,hands=hands+1 WHERE id=? RETURNING balance').get(delta,PRIVATE_PLAYER_ID)
-  if(balance<ownerReserved(table==='private'?'lobby':'private'))throw Error('管理员共享资金预留不足')
-  recordOwnerPoint(balance)
-  if(balance===0){
-    db.prepare('UPDATE lobby_players SET balance=?,refills=refills+1 WHERE id=?').run(RESET_FUNDS,PRIVATE_PLAYER_ID)
-    recordOwnerPoint(RESET_FUNDS)
-    return RESET_FUNDS
-  }
+export function settleOwner(delta){
+  // The shared ledger is bookkeeping that may go negative; `net` is what the profile
+  // and the curve show, so refills can never hide a loss.
+  const {balance,net}=db.prepare(`UPDATE lobby_players SET balance=balance+?,net=net+?,hands=hands+1
+    WHERE id=? RETURNING balance,net`).get(delta,delta,PRIVATE_PLAYER_ID)
+  recordOwnerPoint(net)
   return balance
 }
 export function syncFunds(s){
-  for(const [id,p] of Object.entries(botFunds()))s.players[id].balance=p.balance
+  for(const [id,p] of Object.entries(botFunds())){s.players[id].balance=p.balance;s.players[id].net=p.net}
   s.players.hero.balance=ownerBalance()
+  s.players.hero.net=ownerNet()
   return s
 }
 function recordFunds(scope,id,balance){
@@ -263,7 +288,10 @@ export function botFundProfile(id,scope,room=0){
     FROM robot_fund_points WHERE scope=? AND bot=?
   ) SELECT hand,balance,balance-? AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (0,?) ORDER BY hand`)
     .all(size,size,scope,id,summary.opening,summary.samples)
-  return {id,player:{balance,profit:balance-summary.opening},stats:playerStats(scope==='lobby'?'lobby-bot':'private',room,id),points}
+  // Both curves store the cumulative total, so the headline balance comes from the
+  // bankroll table instead.
+  const book=scope==='lobby'?lobbyBotFunds()[id]:botFunds()[id]
+  return {id,series:'net',player:{balance:book?.balance??balance,profit:book?.net??balance-summary.opening},stats:playerStats(scope==='lobby'?'lobby-bot':'private',room,id),points}
 }
 export function beginLobbyStackPeriod(id,balance){
   db.prepare(`INSERT INTO lobby_bot_stack_points SELECT ?,coalesce(max(period)+1,1),0,?
@@ -291,35 +319,33 @@ export function lobbyStackProfile(id,period){
   return {...current,periods,points}
 }
 export function settleLobbyBots(g){
-  const update=db.prepare('UPDATE lobby_bot_bankroll SET balance=balance+? WHERE bot=? RETURNING balance')
+  const settle=db.prepare('UPDATE lobby_bot_bankroll SET balance=balance+?,net=net+? WHERE bot=? RETURNING net')
   for(const [i,id] of g.ids.entries())if(bots.includes(id)){
-    const {balance}=update.get(g.stacks[i]-g.initial[i],id)
-    recordFunds('lobby',id,balance)
+    const delta=g.stacks[i]-g.initial[i]
+    // The curve stores the cumulative total, the only figure that survives a seat
+    // buying in again with nothing left.
+    const {net}=settle.get(delta,delta,id)
+    recordFunds('lobby',id,net)
     recordLobbyStack(id,g.stacks[i])
     recordStats('lobby-bot',0,id,g,i)
   }
 }
-export function refillLobbyBot(id){
-  const updated=db.prepare('UPDATE lobby_bot_bankroll SET balance=? WHERE bot=? AND balance=0 RETURNING balance').get(RESET_FUNDS,id)
-  if(updated)recordFunds('lobby',id,updated.balance)
-  return updated?.balance
-}
 export function resetLobbyBotFunds(){
-  db.prepare('UPDATE lobby_bot_bankroll SET balance=?').run(RESET_FUNDS)
+  db.prepare('UPDATE lobby_bot_bankroll SET balance=?,net=0').run(RESET_FUNDS)
   db.exec(`DELETE FROM robot_fund_points WHERE scope='lobby';
-    INSERT INTO robot_fund_points SELECT 'lobby',bot,0,balance FROM lobby_bot_bankroll;
+    INSERT INTO robot_fund_points SELECT 'lobby',bot,0,0 FROM lobby_bot_bankroll;
     DELETE FROM lobby_bot_stack_points;
     DELETE FROM poker_stats WHERE scope='lobby-bot' AND room=0;`)
 }
 export function resetLobbyBotBalance(id){
   if(!bots.includes(id))throw Error('机器人无效')
   db.prepare('UPDATE lobby_bot_bankroll SET balance=? WHERE bot=?').run(RESET_FUNDS,id)
-  recordFunds('lobby',id,RESET_FUNDS)
+  recordFunds('lobby',id,lobbyBotNet(id))
 }
 export function reserveBots(key,g){
   for(const [i,id] of g.ids.entries())if(bots.includes(id)){
     const amount=g.initial[i]
-    if(amount<=0||amount>botFunds()[id].available)throw Error('私人桌机器人可用资金不足')
+    if(amount<=0)continue
     db.prepare('INSERT INTO bot_reservations VALUES(?,?,?)').run(key,id,amount)
   }
 }
@@ -328,8 +354,9 @@ export function settleBots(key,g){
   for(const {bot,amount} of reserved){
     const i=g.ids.indexOf(bot)
     if(i<0||amount!==g.initial[i])throw Error('机器人资金预留不一致')
-    const {balance}=db.prepare('UPDATE bot_bankroll SET balance=balance+? WHERE bot=? RETURNING balance').get(g.stacks[i]-amount,bot)
-    recordFunds('private',bot,balance)
+    const delta=g.stacks[i]-amount
+    const {net}=db.prepare('UPDATE bot_bankroll SET balance=balance+?,net=net+? WHERE bot=? RETURNING net').get(delta,delta,bot)
+    recordFunds('private',bot,net)
   }
   db.prepare('DELETE FROM bot_reservations WHERE table_key=?').run(key)
 }
@@ -337,14 +364,14 @@ export function setBotFunds(id,amount){
   const p=botFunds()[id];if(!p)throw Error('机器人不存在')
   if(p.committed)throw Error('该机器人正在私人桌对局，请等本手结束后调整资金')
   db.prepare('UPDATE bot_bankroll SET balance=? WHERE bot=?').run(amount,id)
-  recordFunds('private',id,amount)
+  recordFunds('private',id,p.net)
 }
 export function resetBotFunds(id){
   const funds=botFunds()[id]
   if(RESET_FUNDS<funds.committed)throw Error('已预留资金超过重置额度，请等本手结束')
-  db.prepare('UPDATE bot_bankroll SET balance=? WHERE bot=?').run(RESET_FUNDS,id)
+  db.prepare('UPDATE bot_bankroll SET balance=?,net=0 WHERE bot=?').run(RESET_FUNDS,id)
   db.prepare("DELETE FROM robot_fund_points WHERE scope='private' AND bot=?").run(id)
-  recordFunds('private',id,RESET_FUNDS)
+  recordFunds('private',id,0)
 }
 export function openRoom(secret) {
   if(db.prepare('SELECT count(*) AS n FROM rooms WHERE archived=0').get().n>=PRIVATE_LIMIT)throw Error('只允许一张私人桌，请进入现有私人桌')
@@ -387,7 +414,7 @@ export function journal(room,s) {
   g.ids.forEach((id,i)=>{
     recordStats('private',room,id,g,i)
     const p=s.players[id],delta=g.stacks[i]-g.initial[i]
-    p.balance=bots.includes(id)?shared[id].balance:settleOwner(delta,'private'); p.profit+=delta; p.netBB+=delta/g.bb
+    p.balance=bots.includes(id)?shared[id].balance:settleOwner(delta); p.profit+=delta; p.netBB+=delta/g.bb
     if(id==='hero')recordStats('lobby-human',0,PRIVATE_PLAYER_ID,g,i)
     p.hands++; p.vpip+=Number(g.vpip[i]); p.pfr+=Number(g.pfr[i])
     point.run(room,id,p.epoch,g.hand,p.balance,p.profit,g.bb)

@@ -1,12 +1,15 @@
 import { randomInt } from 'node:crypto'
-import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, ownerAvailable, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbySeatOpen, lobbyBotFunds, settleLobbyBots, refillLobbyBot, resetLobbyBotFunds, resetLobbyBotBalance, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbySeatOpen, lobbyBotFunds, settleLobbyBots, resetLobbyBotFunds, resetLobbyBotBalance, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
 import { deal, legal, valid, play, visible, profiles, bots } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
 import { archiveWorthy } from './poker-stats.mjs'
 import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer, resetLobbyPlayerHistory, deleteLobbyPlayer } from './lobby-players.mjs'
 
 // One durable public table, independent of private rooms. No spectator rows.
-const BASE=['bear','owl','eagle','turtle','fox','shark']
+const BASE=['bear','owl','eagle','turtle','fox','tiger']
+// Archived hands and replays still name the retired seat by its old id; keep an
+// icon so those records render instead of throwing.
+const retiredIcons={shark:'🐯'}
 const HUMAN=Array.from({length:6},(_,i)=>'human'+(i+1))
 const lobbySettings=()=>({...defaults,...chipRules(),seats:6,watch:false,provider:'local'})
 const publicProfiles={...profiles,...Object.fromEntries(HUMAN.map((id,i)=>[id,{icon:'👤'+(i+1),name:'玩家 '+(i+1),style:'公共桌玩家'}]))}
@@ -196,14 +199,16 @@ function nextDue(s,now){
   const hasHuman=s.active.some(player=>player&&!player.released)
   return now+(hasHuman?Math.round(lobbyBotDelay()*1000):1_000)
 }
+// Seating and ranking follow the cumulative won/lost total, not the balance: a robot
+// that busted is topped back up to RESET_FUNDS, so its balance no longer shows who lost.
 function nextLobbySeat(s,funds=lobbyBotFunds()){
   const free=s.slots.flatMap((_,i)=>!s.owners[i]&&(!s.active[i]||s.active[i].released)?[i]:[])
   const robots=free.filter(i=>BASE.includes(s.slots[i]))
   if(!robots.length)return free[0]
-  return robots.reduce((seat,i)=>funds[s.slots[i]].balance<funds[s.slots[seat]].balance?i:seat)
+  return robots.reduce((seat,i)=>funds[s.slots[i]].net<funds[s.slots[seat]].net?i:seat)
 }
 function bankrollOrder(slots,funds){
-  return slots.filter(id=>Object.hasOwn(funds,id)).sort((a,b)=>funds[b].balance-funds[a].balance)
+  return slots.filter(id=>Object.hasOwn(funds,id)).sort((a,b)=>funds[b].net-funds[a].net)
 }
 function planRobotSeats(s,funds=lobbyBotFunds(),shuffle=false){
   const ranked=bankrollOrder(s.slots,funds)
@@ -262,7 +267,7 @@ function start(s,now){
   s.owners=s.owners.map((o,i)=>o&&(keepingSeat(s,i)||now-o.seen<lease)?o:null)
   const settings=lobbySettings()
   const old=s.game??s.carryAfterReset, oldSlots=s.slots, oldOwners=s.active
-  s.active=s.owners.map(o=>o&&(o.key!==PRIVATE_PLAYER_ID||ownerAvailable('lobby')>0)?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
+  s.active=s.owners.map(o=>o?{key:o.key,browser:o.browser,name:o.name||'玩家'}:null)
   // Cash out all seats only after the previous hand is settled. Account balances
   // already include its P/L, so starting a new stack must not credit it twice.
   const resetStacks=s.active.some(player=>player&&!oldOwners.some(owner=>owner?.key===player.key&&!owner.released))||
@@ -274,14 +279,14 @@ function start(s,now){
   const pure=!s.active.some(Boolean)
   const stacksBySlot=s.slots.map((id,slot)=>{
     const isHuman=human(id)
-    const priorBalance=isHuman?(s.active[slot].key===PRIVATE_PLAYER_ID?ownerAvailable('lobby'):lobbyPlayer(s.active[slot].key).balance):pool[id].balance
-    const balance=!isHuman&&priorBalance===0?refillLobbyBot(id):priorBalance
-    if(!isHuman)pool[id].balance=balance
     const i=old?.ids.indexOf(id)??-1
     const same=i>=0&&(!isHuman||oldOwners[slot]?.key===s.active[slot]?.key)
-    const freshStack=resetStacks||(resetRobotStacks&&!isHuman)||priorBalance===0
+    const freshStack=resetStacks||(resetRobotStacks&&!isHuman)
     const carry=!freshStack&&same&&old.stacks[i]>0
-    const chips=Math.min(carry?old.stacks[i]:settings.buyIn,balance)
+    // Every seat opens a hand with at least one buy-in. Balances are bookkeeping that
+    // may go negative, so the stack is no longer capped by them.
+    const requested=carry?old.stacks[i]:settings.buyIn
+    const chips=Math.max(requested,settings.buyIn)
     if(!isHuman&&(!carry||chips!==old.stacks[i]))beginLobbyStackPeriod(id,chips)
     return chips
   })
@@ -321,7 +326,7 @@ function snapshot(row,key,browser){
   const game=visible(s.game,observer,true)
   if(game)delete game.tendencies
   const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s)&&
-    !s.owners.some(owner=>owner&&now-owner.seen<lease)&&robotSeats.every(id=>funds[id].balance>0)?robotSeats[0]:null
+    !s.owners.some(owner=>owner&&now-owner.seen<lease)?robotSeats[0]:null
   return {mode:'public',tableNumber:1,session:s.session??0,hand:s.hand,revision:row.version,
     settings:{...lobbySettings(),adaptive:strategyMemoryEnabled()},profiles:roster,players:{},running:true,notice:'',
     bankrollLeader,bankrollLast,robotSeats,nextRobotDealer,lobbySeatOpen:lobbySeatOpen(),
@@ -344,7 +349,7 @@ export function publicReplay(id){
   const archived=id===null?null:db.prepare('SELECT * FROM public_replays WHERE id=?').get(id)
   if(!current&&!archived)return null
   const participants=current?handParticipants(s,s.game.ids):JSON.parse(archived.participants)
-  const labels=participants.map(player=>typeof player==='string'?profiles[player].icon:player===null?'玩家':lobbyPlayer(player)?.nickname??'玩家')
+  const labels=participants.map(player=>typeof player==='string'?profiles[player]?.icon??retiredIcons[player]??'?':player===null?'玩家':lobbyPlayer(player)?.nickname??'玩家')
   return {game:current?replayGame(s.game):JSON.parse(archived.game),labels,session:current?gameSession(s):archived.session}
 }
 export function lobbyPlayerStatus(){

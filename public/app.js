@@ -1,7 +1,7 @@
 import { replayFrames } from './replay-frames.mjs'
 
 const $=id=>document.getElementById(id)
-const fmt=n=>n.toLocaleString('zh-CN')
+const fmt=n=>(n??0).toLocaleString('zh-CN')
 const stages=['翻牌前','翻牌','转牌','河牌']
 const labels={sb:'小盲',bb:'大盲',fold:'弃牌',call:'跟注',raise:'加注至',check:'过牌',refund:'退回',award:'分池'}
 const suits={s:'♠',h:'♥',d:'♦',c:'♣'}
@@ -303,11 +303,11 @@ function labelSeat(seat,profile,leader){
   if(crowned&&!marker){
     const crown=el('span',null,'seat-crown')
     crown.setAttribute('aria-hidden','true')
-    crown.title='机器人总资金第一'
+    crown.title='机器人累计盈亏第一'
     anchor.append(crown)
   }else if(!crowned)marker?.remove()
   const dealer=seat.querySelector('.dealer'),bet=seat.querySelector('.bet')
-  seat.setAttribute('aria-label',profile.name+(crowned?'，机器人总资金第一':'')+
+  seat.setAttribute('aria-label',profile.name+(crowned?'，机器人累计盈亏第一':'')+
     (dealer?'，'+dealer.title:'')+(bet?'，'+bet.title:'')+(seat.classList.contains('active')?'，当前行动':''))
 }
 function seatNode(id,i,g,ids,c,award,celebrate,pos=i,visualCount=ids.length,own=id==='hero',onClick=()=>openProfile(id),leader=state.bankrollLeader) {
@@ -545,7 +545,7 @@ function previewBuy(){
   const buyIn=Number($('buyIn').value),multiple=Number($('cashoutMultiple').value),bb=Number($('bb').value)
   $('buyIn').min=String(Math.max(2,bb||2))
   $('bb').min=String(Math.max(2,Number($('sb').value)+1))
-  $('buyPreview').textContent=buyIn>0&&multiple>0?'上桌筹码 '+fmt(buyIn)+'；落袋门槛 '+fmt(buyIn*multiple)+'。任一玩家达到门槛，本手结算后下一手全桌重新按买入额上桌，落袋操作不改变总资金；资金不足时沿用原有补充或限额入座规则。':'请输入有效的筹码数量与倍数。'
+  $('buyPreview').textContent=buyIn>0&&multiple>0?'上桌筹码 '+fmt(buyIn)+'；落袋门槛 '+fmt(buyIn*multiple)+'。任一玩家达到门槛，本手结算后下一手全桌重新按买入额上桌，累计盈亏保留；资金不足时沿用原有补充或限额入座规则。':'请输入有效的筹码数量与倍数。'
 }
 function providerLabel(changed=false){
   const p=$('provider').value
@@ -672,12 +672,12 @@ async function settings(){
   const lobbyReset=draft.lobbyRobotReset
   $('resetLobbyRobots').disabled=Boolean(lobbyReset?.pending)
   $('lobbyRobotResetStatus').textContent=lobbyReset?.pending?'将在本手结算后重置。':''
-  $('lobbyBotFunds').replaceChildren(...(draft.lobbyBots??[]).toSorted((a,b)=>b.balance-a.balance).map(({id,balance})=>{
+  $('lobbyBotFunds').replaceChildren(...(draft.lobbyBots??[]).toSorted((a,b)=>b.net-a.net).map(({id,net})=>{
     const row=el('div',null,'fundrow')
     const pending=Boolean(lobbyReset?.pending)||Boolean(lobbyReset?.bots?.includes(id))
     const reset=button('重置',()=>openLobbyRobotReset(id))
     reset.disabled=pending
-    row.append(avatarName(state.profiles[id]),el('b',fmt(balance),'bankroll-value'),reset)
+    row.append(avatarName(state.profiles[id]),el('b',(net>=0?'+':'')+fmt(net),'bankroll-value'),reset)
     if(pending)row.append(el('small','待本手结算','muted'))
     return row
   }))
@@ -691,12 +691,12 @@ async function settings(){
   $('cfAccount').value=''
   $('count').value=c.seats;order();providerLabel();previewBuy()
   renderBotStyles()
-  $('funds').replaceChildren(...Object.entries(draft.players).filter(([id])=>id!=='hero').toSorted((a,b)=>(b[1].balance??0)-(a[1].balance??0)).map(([id,p])=>{
+  $('funds').replaceChildren(...Object.entries(draft.players).filter(([id])=>id!=='hero').toSorted((a,b)=>(b[1].net??0)-(a[1].net??0)).map(([id,p])=>{
     const row=el('div',null,'fundrow')
     const curve=button(null,()=>openProfile(id))
     curve.append(avatarName(state.profiles[id]))
-    curve.setAttribute('aria-label',state.profiles[id].name+'的私人桌资金曲线')
-    row.append(curve,el('b',fmt(p.balance),'bankroll-value'))
+    curve.setAttribute('aria-label',state.profiles[id].name+'的私人桌盈亏曲线')
+    row.append(curve,el('b',((p.net??0)>=0?'+':'')+fmt(p.net??0),'bankroll-value'))
     row.append(button('重置',()=>openReset(id)))
     return row
   }))
@@ -704,7 +704,7 @@ async function settings(){
 function openReset(id){
   resetTarget=id
   const name=id==='all'?'全体玩家':state.profiles[id].name
-  $('resetMessage').textContent='将私人桌'+name+'的总资金重置为 '+fmt(state.resetFunds)+'，并重新开始资金曲线。'
+  $('resetMessage').textContent='重置私人桌'+name+'的盈亏记录，盈亏曲线将从第 1 手重新开始。'
   error(null)
   $('resetDialog').showModal()
 }
@@ -717,8 +717,8 @@ let lobbyResetTarget='all'
 function openLobbyRobotReset(id){
   lobbyResetTarget=id??'all'
   $('lobbyRobotResetMessage').textContent=id
-    ?state.profiles[id].name+'的总资金将在本手结算后恢复为 '+fmt(state.resetFunds)+'。只改这一只机器人的总资金，它的资金曲线、牌局统计和对手画像都会保留，其他五只不受影响。'
-    :'六只大厅机器人的总资金将恢复为 '+fmt(state.resetFunds)+'。大厅牌谱、资金曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享资金曲线与统计也会保留。本手会先结算。'
+    ?state.profiles[id].name+'的盈亏记录将在本手结算后清零，盈亏曲线重新开始。只重置这一只机器人，它的牌局统计和对手画像都会保留，其他五只不受影响。'
+    :'六只大厅机器人的盈亏记录将清零。大厅牌谱、盈亏曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享盈亏曲线与统计也会保留。本手会先结算。'
   error(null)
   $('lobbyRobotResetDialog').showModal()
 }
@@ -785,16 +785,24 @@ function chart(){
   const points=profile.points,canvas=$('chart'),ctx=canvas.getContext('2d')
   const w=canvas.width,h=canvas.height,pad=36
   ctx.clearRect(0,0,w,h)
-  if(!points.length){$('chartCaption').textContent='等待机器人买入筹码';return}
+  // All curves show cumulative P&L; a zero line appears when a subject goes negative.
+  const signed=v=>(v>=0?'+':'')+fmt(v)
+  $('chartTitle').textContent='累计盈亏曲线'
+  if(!points.length){$('chartCaption').textContent='等待积累盈亏';return}
   let min=Infinity,max=-Infinity
   for(const point of points){min=Math.min(min,point.balance);max=Math.max(max,point.balance)}
+  min=Math.min(min,0);max=Math.max(max,0)
   const range=max-min||1
   const start=points[0].hand,end=points.at(-1).hand
   const x=p=>pad+(w-pad*2)*(p.hand-start)/(end-start||1),y=p=>max===min?h/2:h-pad-(p.balance-min)/range*(h-2*pad)
   ctx.strokeStyle='#3a5143';ctx.beginPath();ctx.moveTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke()
+  if(min<0&&max>0){
+    const zero=h-pad+(min/range)*(h-2*pad)
+    ctx.strokeStyle='#8a7345';ctx.setLineDash([4,6]);ctx.beginPath();ctx.moveTo(pad,zero);ctx.lineTo(w-pad,zero);ctx.stroke();ctx.setLineDash([])
+  }
   ctx.strokeStyle='#eac77d';ctx.lineWidth=4;ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(x(p),y(p)):ctx.moveTo(x(p),y(p)));ctx.stroke()
   const last=points.at(-1);ctx.fillStyle='#eac77d';ctx.beginPath();ctx.arc(x(last),y(last),5,0,Math.PI*2);ctx.fill()
-  $('chartCaption').textContent='初始总资金 '+fmt(points[0].balance)+' · 当前总资金 '+fmt(last.balance)
+  $('chartCaption').textContent='累计盈亏 '+signed(last.balance)+(points[0].balance?' · 起点 '+signed(points[0].balance):'')
 }
 async function loadLibrary(append=false) {
   const request=++libraryRequest
@@ -942,7 +950,7 @@ async function openProfile(id,admin=false,period){
     }
     $('profileLibrary').hidden=!personal
     const data={
-      '总资金':fmt(p.balance),
+      '累计盈亏':p.profit===undefined?'—':(p.profit>=0?'+':'')+fmt(p.profit),
       '总手数':fmt(p.hands??s?.hands??0),
       'VPIP 入池率':ratio(s?.vpip,s?.hands),'PFR 翻前加注率':ratio(s?.pfr,s?.hands),
       'WTSD 见翻牌后摊牌':ratio(s?.showdowns,s?.flops),'W$SD 摊牌赢池率':ratio(s?.showdownWins,s?.showdowns),
@@ -956,7 +964,7 @@ async function openProfile(id,admin=false,period){
       const own=button('我的曲线',()=>openProfile(lobby?undefined:'hero'))
       own.setAttribute('aria-pressed',String(personal||myLobby))
       const order=lobby?selected.botOrder:Object.keys(state.profiles).filter(bot=>bot!=='hero')
-        .toSorted((a,b)=>(state.players?.[b]?.balance??0)-(state.players?.[a]?.balance??0))
+        .toSorted((a,b)=>(state.players?.[b]?.net??0)-(state.players?.[a]?.net??0))
       chooser.replaceChildren(own,...order.map(bot=>{
         const person=state.profiles[bot]
         const choice=button(null,()=>openProfile(bot))
@@ -1081,14 +1089,14 @@ function showPlayerAdmin({players,limit,deleting}){
   if(deleting)playerAdminTimer=setTimeout(()=>{if(page==='preferences')void loadPlayerAdmin()},2500)
   $('lobbyPlayerAdmin').replaceChildren(...(players.length?players.map(p=>{
     const row=el('div',null,'room-row'),data=el('div')
-    data.append(el('b',p.nickname+' #'+p.tag+(p.protected?' · 管理员':'')),el('small',p.status+' · '+fmt(p.balance)+' 筹码 · '+fmt(p.hands)+' 手 · 自动补满 '+fmt(p.refills)+' 次'))
+    data.append(el('b',p.nickname+' #'+p.tag+(p.protected?' · 管理员':'')),el('small',p.status+' · 盈亏 '+((p.net??0)>=0?'+':'')+fmt(p.net??0)+' · '+fmt(p.hands)+' 手'))
     const actions=el('div',null,'player-admin-actions')
-    actions.append(button('资金曲线',()=>openProfile(p.id,true)),button(p.protected?'重置':'删除',()=>{
+    actions.append(button('盈亏曲线',()=>openProfile(p.id,true)),button(p.protected?'重置':'删除',()=>{
       if(p.protected){
         openPlayerOperation({action:'reset-owner',confirmed:true},'重置闲 #0001','确认重置',
-          '重置闲 #0001 在大厅和私人桌的共享余额、资金曲线、统计和共享画像，并清空私人桌牌谱与战绩。请先结束两桌中闲正在参与的手牌。私人桌将从第 1 手重新开始。')
+          '重置闲 #0001 在大厅和私人桌的共享余额、盈亏曲线、统计和共享画像，并清空私人桌牌谱与战绩。请先结束两桌中闲正在参与的手牌。私人桌将从第 1 手重新开始。')
       }else openPlayerOperation({action:'delete',id:p.id},'删除真人玩家','永久删除',
-        '删除 '+p.nickname+' #'+p.tag+' 的余额、手数、资金曲线、设备记录和两桌共用的画像，释放编号？')
+        '删除 '+p.nickname+' #'+p.tag+' 的余额、手数、盈亏曲线、设备记录和两桌共用的画像，释放编号？')
     },'danger'))
     row.append(data,actions)
     return row

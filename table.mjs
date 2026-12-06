@@ -1,6 +1,6 @@
 import { profiles, deal, bots } from './poker.mjs'
 import { handStrategies, strategyEngine } from './bot-strategies.mjs'
-import { capital, journal, chipRules, cashoutReached, buyInChanged, RESET_FUNDS, botFunds, reserveBots, privateKey, PRIVATE_PLAYER_ID, privateParticipants, setBotFunds, resetBotFunds, syncFunds, ownerAvailable, botStyles, setBotStyles, opponentMemory, strategyMemoryEnabled, setStrategyMemory } from './storage.mjs'
+import { capital, journal, chipRules, cashoutReached, buyInChanged, RESET_FUNDS, reserveBots, privateKey, PRIVATE_PLAYER_ID, privateParticipants, setBotFunds, resetBotFunds, syncFunds, botStyles, setBotStyles, opponentMemory, strategyMemoryEnabled, setStrategyMemory } from './storage.mjs'
 import { botStylePresets } from './strategies/profiles.mjs'
 
 export const buyin=()=>chipRules().buyIn
@@ -26,20 +26,15 @@ export function begin(room,s) {
   const c=privateSettings(s.settings), old=s.game
   s.settings=c
   if(old&&!old.result) throw Error('当前手牌尚未结束')
-  const available=ownerAvailable('private')
-  if(available<=0){s.running=false;s.notice='闲的可用资金正在大厅对局中预留，请等本手结算后再开始。';return}
-  const pool=botFunds()
-  // Depleted or temporarily fully reserved animals sit out; later hands can bring them back.
-  const candidates=c.lineup.filter(id=>pool[id].available>0)
+  // Balances no longer gate seating: the shared ledger and the robot bankrolls are
+  // bookkeeping that may go negative, so everyone always buys in.
+  const candidates=c.lineup
   const seats=tableSizes.filter(size=>size<=c.seats&&size<=candidates.length+1).at(-1)
   const ids=seats?['hero',...candidates.slice(0,seats-1)]:[]
-  if(ids.length<2){s.running=false;s.notice='可用机器人不足，请在设置中重置已破产的机器人。';return}
+  if(ids.length<2){s.running=false;s.notice='入座机器人不足，请在设置中把机器人加回阵容。';return}
   const entering=s.newTable||!old||cashoutReached(old,c)||buyInChanged(old,c)
   const joining=ids.map(id=>entering||!old.ids.includes(id)||!old.stacks[old.ids.indexOf(id)]||s.reseat?.includes(id))
-  const stacks=ids.map((id,i)=>{
-    const target=joining[i]?c.buyIn:old.stacks[old.ids.indexOf(id)]
-    return Math.min(target,id==='hero'?available:pool[id].available)
-  })
+  const stacks=ids.map((id,i)=>Math.max(joining[i]?c.buyIn:old.stacks[old.ids.indexOf(id)],c.buyIn))
   syncFunds(s)
   const priorButton=old?ids.indexOf(old.ids[old.button]):-1
   const button=(priorButton+1)%ids.length

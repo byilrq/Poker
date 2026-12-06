@@ -20,12 +20,13 @@ function shortStackAction(view,effective){
   return charts[range].has(hand)?1:0
 }
 
-export function fullhouseMove(view,random){
+export function fullhouseMove(view,random,report){
   const {legal,street,bb,price}=view
   const {features,mask,effective,potAfterCall}=encode(view)
   let selected
-  if(street===0&&effective<=12*bb)selected=shortStackAction(view,effective)
+  if(street===0&&effective<=12*bb){selected=shortStackAction(view,effective);if(report)report.mode='chart'}
   else{
+    if(report)report.mode='net'
     const probabilities=strategy(features,mask)
     let roll=random()
     selected=1

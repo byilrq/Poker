@@ -1,6 +1,8 @@
 import { preflopObservations } from './memory.mjs'
 
-export function archiveWorthy(game) {
+// A hand is worth archiving when some seat's net swing reaches `bbThreshold` big blinds
+// (shared between lobby and private tables, configurable in the chip rules).
+export function archiveWorthy(game, bbThreshold=100) {
   const {initial, bb, events}=game
   if(!bb||!initial)return false
   const changes=initial.map(()=>0)
@@ -8,7 +10,8 @@ export function archiveWorthy(game) {
     if(['sb','bb','call','raise'].includes(action))changes[seat]-=amount
     if(action==='award'||action==='refund')changes[seat]+=amount
   }
-  return changes.some(delta=>Math.abs(delta)>=25*bb)
+  const limit=(Number.isSafeInteger(bbThreshold)&&bbThreshold>0?bbThreshold:100)*bb
+  return changes.some(delta=>Math.abs(delta)>=limit)
 }
 
 export function handStats(g,seat){

@@ -202,6 +202,7 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
   top: 50%;
   transform: translateY(-50%);
   display: flex;
+  flex-direction: column;
   gap: 4px;
   align-items: flex-start;
 }
@@ -219,7 +220,7 @@ header nav button:hover, header nav button:focus-visible { color: var(--gold); }
 }
 #potOdds { color: #d4ecd2; font-variant-numeric: tabular-nums; }
 @media (max-width: 530px) {
-  .hero-metrics { flex-direction: column; gap: 3px; }
+  .hero-metrics { gap: 3px; }
   #equity, #potOdds { padding-inline: 5px; min-height: 25px; font-size: .74rem; }
 }
 .seat {

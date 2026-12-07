@@ -110,8 +110,8 @@ export function legal(g) {
 // The hero can only win the contribution layers up to their own total after calling.
 // Unmatched excess in a deeper side pot is not part of their pot odds.
 export function potOdds(g,observer){
-  if(!g||g.result||g.turn!==observer||g.fold[observer])return null
-  const call=legal(g).call
+  if(!g||g.result||g.fold[observer])return null
+  const call=Math.min(g.stacks[observer],Math.max(0,g.price-g.bets[observer]))
   if(!call)return null
   const cap=g.contrib[observer]+call
   const pot=total(g.contrib.map(chips=>Math.min(chips,cap)))

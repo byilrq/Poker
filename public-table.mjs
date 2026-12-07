@@ -95,7 +95,7 @@ function replayGame(g){
 }
 function recordHand(s){
   const g=s.game
-  if(gameSession(s)!==(s.session??0)||!archiveWorthy(g))return
+  if(gameSession(s)!==(s.session??0)||!archiveWorthy(g,chipRules().archiveThreshold))return
   db.prepare(`INSERT INTO public_replays(session,hand,events,participants,game) VALUES(?,?,?,?,?)
     ON CONFLICT(session,hand) DO UPDATE SET game=excluded.game`)
     .run(gameSession(s),g.hand,JSON.stringify(g.events),JSON.stringify(handParticipants(s,g.ids)),JSON.stringify(replayGame(g)))

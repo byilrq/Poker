@@ -78,14 +78,15 @@ export const PRIVATE_TABLE_NUMBER=6
 export const PRIVATE_PLAYER_ID=1
 // Historical default; live hands use the shared chip rules below.
 export const BUY_IN=2000
-const defaultChipRules={sb:defaults.sb,bb:defaults.bb,buyIn:BUY_IN,cashoutMultiple:10}
+const defaultChipRules={sb:defaults.sb,bb:defaults.bb,buyIn:BUY_IN,cashoutMultiple:10,archiveThreshold:100}
 const chipRuleKey='shared-chip-rules-v1'
 function validChipRules(r){
   const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max
   if(!r||!int(r.sb,1,10000)||!int(r.bb,r.sb+1,100000))throw Error('盲注无效：小盲必须小于大盲')
   if(!int(r.buyIn,r.bb,1000000))throw Error('上桌筹码须为不少于大盲、最多 1,000,000 的整数')
   if(!int(r.cashoutMultiple,1,1000))throw Error('落袋为安倍数须为 1 至 1000 的整数')
-  return {sb:r.sb,bb:r.bb,buyIn:r.buyIn,cashoutMultiple:r.cashoutMultiple}
+  if(!int(r.archiveThreshold,1,1000))throw Error('牌谱归档门槛须为 1 至 1000 个大盲的整数')
+  return {sb:r.sb,bb:r.bb,buyIn:r.buyIn,cashoutMultiple:r.cashoutMultiple,archiveThreshold:r.archiveThreshold}
 }
 // On upgrade, preserve valid custom private blinds, which now also apply to the lobby.
 const legacyChipState=db.prepare('SELECT state FROM rooms WHERE archived=0 LIMIT 1').get()
@@ -95,7 +96,8 @@ if(legacyChipSettings){
   try{initialChipRules=validChipRules({...defaultChipRules,sb:legacyChipSettings.sb,bb:legacyChipSettings.bb})}catch{}
 }
 db.prepare('INSERT OR IGNORE INTO app_meta VALUES(?,?)').run(chipRuleKey,JSON.stringify(initialChipRules))
-export function chipRules(){return JSON.parse(db.prepare('SELECT value FROM app_meta WHERE key=?').get(chipRuleKey).value)}
+// Merge over defaults so rows written before `archiveThreshold` existed still read it.
+export function chipRules(){return {...defaultChipRules,...JSON.parse(db.prepare('SELECT value FROM app_meta WHERE key=?').get(chipRuleKey).value)}}
 export function setChipRules(input){
   const rules=validChipRules(input)
   db.prepare('UPDATE app_meta SET value=? WHERE key=?').run(JSON.stringify(rules),chipRuleKey)
@@ -400,7 +402,7 @@ export function save(row,s,kind,data,due) {
 export function journal(room,s) {
   const g=s.game
   if(!g.result)return
-  if(archiveWorthy(g)){
+  if(archiveWorthy(g,chipRules().archiveThreshold)){
     const {ids,initial,bb,sb,button,watch,board,hole,events,result,hand,stacks,fold}=g
     const replay={ids,initial,bb,sb,button,watch,board,hole,events,result,hand,stacks,fold}
     db.prepare('INSERT INTO hands VALUES(?,?,?)').run(room,g.hand,JSON.stringify(replay))

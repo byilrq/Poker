@@ -18,7 +18,7 @@ const isPublic=()=>state?.mode==='public'
 const tablePath=()=>isPublic()?'public':'table'
 let potValue=0,potTarget=0,potFrame,shownHand,showingResult=false
 let lobbyRanking=null,lobbyPayout=null
-let equityWorker,equityKey,equityResult,equityUnavailable=false,potOddsResult=null
+let equityWorker,equityKey,equityResult,equityUnavailable=false,potOddsResult=null,lastPotOdds=null,lastPotOddsKey=''
 let livePot=0,replay,libraryPlayer=null,libraryBefore=null,libraryRequest=0,libraryFromReplay=false
 let cloudStatus=null,modelStatusRequest=0,credentialBusy=false,probeBusy=false
 let resetTarget=null,deletePlayerTarget=null,profileRequest=0,profileBack='home',playerAdminTimer
@@ -177,9 +177,14 @@ function updateOdds(g,hero) {
   const active=!publicTable&&g&&!g.result&&hero>=0&&!g.fold[hero]
   $('equity').hidden=!active
   $('potOdds').hidden=!active
-  potOddsResult=active?g.potOdds:null
+  if(active){
+    const key=g.hand+':'+g.street
+    if(g.potOdds){potOddsResult=g.potOdds;lastPotOdds=g.potOdds;lastPotOddsKey=key}
+    else if(g.turn!==hero&&lastPotOdds&&lastPotOddsKey===key){potOddsResult=lastPotOdds}
+    else{potOddsResult=null}
+  }else{potOddsResult=null;lastPotOdds=null}
   $('potOdds').textContent=potOddsResult?'赔率 '+potOddsResult.ratio.toFixed(1)+':1':'赔率 —'
-  $('potOdds').title=potOddsResult?'最低跟注胜率 '+(potOddsResult.requiredEquity*100).toFixed(1)+'%':'仅在轮到你且需要跟注时计算底池赔率'
+  $('potOdds').title=potOddsResult?'底池 '+fmt(potOddsResult.pot)+' / 跟注 '+fmt(potOddsResult.call)+' · 最低胜率 '+(potOddsResult.requiredEquity*100).toFixed(1)+'%':'等待对手下注后更新'
   if(publicTable&&equityWorker){equityWorker.terminate();equityWorker=null}
   const count=active?g.ids.filter((_,i)=>i!==hero&&!g.fold[i]).length:0
   const key=count?[state.session??0,g.hand,g.hole[hero].join(''),g.board.join(''),count].join('/'):''
@@ -681,7 +686,7 @@ async function settings(){
     if(pending)row.append(el('small','待本手结算','muted'))
     return row
   }))
-  for(const k of ['sb','bb','buyIn','cashoutMultiple','model','timeout','provider'])$(k).value=c[k]
+  for(const k of ['sb','bb','buyIn','cashoutMultiple','archiveThreshold','model','timeout','provider'])$(k).value=c[k]
   $('chipRuleStatus').textContent=''
   $('cloudPerHand').value=c.cloudPerHand??2
   $('adaptive').checked=c.adaptive===true
@@ -753,7 +758,7 @@ $('chipRules').onsubmit=async e=>{
   control.disabled=true;error(null)
   $('chipRuleStatus').textContent=''
   try{
-    const rules=await api('chip-rules',Object.fromEntries(['sb','bb','buyIn','cashoutMultiple'].map(k=>[k,Number($(k).value)])))
+    const rules=await api('chip-rules',Object.fromEntries(['sb','bb','buyIn','cashoutMultiple','archiveThreshold'].map(k=>[k,Number($(k).value)])))
     if(epoch!==viewEpoch||page!=='preferences')return
     Object.assign(draft.settings,rules)
     Object.assign(state.settings,rules)
@@ -851,6 +856,7 @@ function openLibrary(id=null,keepFilter=false) {
   $('markedFilter').hidden=isPublic()
   libraryBefore=null
   if(!keepFilter)$('onlyMarked').checked=false
+  $('libraryThresholdNote').textContent='单手有玩家净赢或净输至少 '+fmt(state.settings?.archiveThreshold??100)+' 个大盲。'
   $('historyDialog').close()
   $('replayDialog').close()
   if(!$('libraryDialog').open)$('libraryDialog').showModal()
@@ -996,7 +1002,7 @@ $('profileBack').onclick=()=>{
   if(profileBack==='preferences'){void settings();return}
   route('home');draw();void refresh()
 }
-$('provider').onchange=()=>providerLabel(true);for(const id of ['sb','bb','buyIn','cashoutMultiple'])$(id).oninput=previewBuy;$('slider').oninput=showSize
+$('provider').onchange=()=>providerLabel(true);for(const id of ['sb','bb','buyIn','cashoutMultiple','archiveThreshold'])$(id).oninput=previewBuy;$('slider').oninput=showSize
 $('testModel').onclick=testModel
 $('saveCloudflare').onclick=saveAndTest
 $('useDefaultCloudflare').onclick=()=>{

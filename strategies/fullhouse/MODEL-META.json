@@ -1,0 +1,155 @@
+{
+ "weights": "weights.bin",
+ "bytes": 596372,
+ "sha256": "96dd4742fecf1de443a252c564596d202b5073365bd9f39cfb9856f8de1e95cc",
+ "inputDim": 59,
+ "source": "本项目 train/ 管线重训（cfr-target 样本 + L3 离线训练）",
+ "generatedBy": "train/export-weights.mjs",
+ "generatedAt": "2026-12-10T10:05:40.028Z",
+ "input": {
+  "kind": "npz",
+  "path": "train/out/l3-main.npz",
+  "sha256": "36c11b95af160cfbf49781efd6dcf1b83cc4c32e97724d95d62014c0d2e6de75"
+ },
+ "equity": {
+  "source": "/sessions/wizardly-bold-feynman2f90f8/mnt/Poker-main/strategies/fullhouse/weights.bin",
+  "fromInputDim": 51,
+  "sha256": "fca16e755be8be3b5e1fa237ad2438fd4df0917c2f605a0e47932e5f56a8e9b9",
+  "note": "equity 三张表不参与 CFR 训练，features.mjs 的 f[0] 直接查它"
+ },
+ "opponentFeatures": {
+  "trainedInto": true,
+  "encodeInputDim": 59,
+  "start": 51,
+  "names": [
+   "opp_vpip_dev",
+   "opp_fold_dev",
+   "opp_confidence",
+   "opp_fold_max_dev",
+   "opp_vpip_spread",
+   "opp_known_ratio",
+   "opp_raises_handed",
+   "opp_to_act_behind"
+  ],
+  "note": "本权重 59 维，encode 的 59 维全进网络"
+ },
+ "tensorShapes": {
+  "input.W": [
+   256,
+   59
+  ],
+  "input.b": [
+   256
+  ],
+  "input.scale": [
+   256
+  ],
+  "input.shift": [
+   256
+  ],
+  "hidden.W": [
+   256,
+   256
+  ],
+  "hidden.b": [
+   256
+  ],
+  "hidden.scale": [
+   256
+  ],
+  "hidden.shift": [
+   256
+  ],
+  "valueHidden.W": [
+   128,
+   256
+  ],
+  "valueHidden.b": [
+   128
+  ],
+  "valueOutput.W": [
+   1,
+   128
+  ],
+  "valueOutput.b": [
+   1
+  ],
+  "advantageHidden.W": [
+   128,
+   256
+  ],
+  "advantageHidden.b": [
+   128
+  ],
+  "advantageOutput.W": [
+   5,
+   128
+  ],
+  "advantageOutput.b": [
+   5
+  ]
+ },
+ "sizeFormulaBytes": "(133221 + 768 + 256*inputDim) * 4   // 见 model.mjs AFTER_INPUT",
+ "training": {
+  "iterations": 4,
+  "opponentPool": [
+   "balanced",
+   "loose",
+   "tight",
+   "loose",
+   "balanced"
+  ],
+  "memory": true,
+  "date": "2026-12-10",
+  "dataset": {
+   "path": "train/out/cfr.bin",
+   "bytes": 8775337358,
+   "inputDim": 59,
+   "recordSize": 288,
+   "samples": 30469850,
+   "rounds": 11338132,
+   "seed": 20364156,
+   "sha256": "07bf0d0261961b345c8ba08d519b4b0094e08f84d4863156c43768f98abb14a8"
+  }
+ },
+ "checks": {
+  "loadedByModelMjs": true,
+  "tamperRejected": true,
+  "forwardNodes": 61,
+  "uniformNodes": 0,
+  "uniformRatio": 0,
+  "maxProb": 1,
+  "perStreet": {
+   "1": {
+    "nodes": 29,
+    "maxProb": 1
+   },
+   "2": {
+    "nodes": 19,
+    "maxProb": 1
+   },
+   "3": {
+    "nodes": 13,
+    "maxProb": 1
+   }
+  },
+  "opponentFeatureTailShift": {
+   "changed": 54,
+   "max": 1
+  },
+  "opponentWeightShare": {
+   "headRms": 0.150943,
+   "tailRms": 0.134596,
+   "ratio": 0.8917
+  },
+  "vsDeployed": {
+   "changedNodes": 58,
+   "of": 61,
+   "meanMaxAbsShift": 0.5435,
+   "maxAbsShift": 1,
+   "deployedInputDim": 51
+  }
+ },
+ "recorded": "2026-12-10 C-M4（L4 导出）",
+ "rollback": "本文件与 weights.bin 必须同批备份/回滚；model.mjs 校验 inputDim 与 sha256，不同批会启动失败（有意设计）"
+}

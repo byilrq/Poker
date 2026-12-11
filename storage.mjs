@@ -168,6 +168,20 @@ export function setLobbyBotDelay(seconds){
   if(!Number.isFinite(seconds)||seconds<0||seconds>60)throw Error('大厅机器人间隔须为 0 至 60 秒')
   db.prepare(`INSERT INTO app_meta VALUES('lobby-bot-delay',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(seconds))
 }
+export function lobbyAutoTurn(){
+  return Number(db.prepare("SELECT value FROM app_meta WHERE key='lobby-auto-turn'").get()?.value??1)
+}
+export function setLobbyAutoTurn(seconds){
+  if(!Number.isFinite(seconds)||seconds<0||seconds>60)throw Error('自动对战操作间隔须为 0 至 60 秒')
+  db.prepare(`INSERT INTO app_meta VALUES('lobby-auto-turn',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(seconds))
+}
+export function lobbyAutoSettle(){
+  return Number(db.prepare("SELECT value FROM app_meta WHERE key='lobby-auto-settle'").get()?.value??3)
+}
+export function setLobbyAutoSettle(seconds){
+  if(!Number.isFinite(seconds)||seconds<0||seconds>60)throw Error('自动对战结算间隔须为 0 至 60 秒')
+  db.prepare(`INSERT INTO app_meta VALUES('lobby-auto-settle',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(seconds))
+}
 export function lobbySeatOpen(){
   return db.prepare("SELECT value FROM app_meta WHERE key='lobby-seat-open'").get()?.value!=='0'
 }
@@ -195,13 +209,13 @@ export function setBotStyles(styles){
   opponentMemory.changeStyles(botStyles(),styles)
   db.prepare(`INSERT INTO app_meta VALUES('bot-styles',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(styles))
 }
-export function strategyMemoryEnabled(){
-  return db.prepare("SELECT value FROM app_meta WHERE key='strategy-memory'").get()?.value!=='0'
-}
-export function setStrategyMemory(enabled){
-  db.prepare(`INSERT INTO app_meta VALUES('strategy-memory',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
-    .run(enabled?'1':'0')
-}
+// 对手记忆：**恒开**（2026-12-11 删掉设置页「使用对手记忆（大厅与私人桌共用）」勾选框，默认所有策略都启用）。
+// 为什么不再给关：① 加权/metacap 的决策与 Deep CFR 的剥削层都读画像，关掉＝机器人集体变钝且界面上看不出原因；
+// ② 训练样本与线上必须同源（train/README：线上若关 strategy-memory ⇒ 特征分布漂移，权重白训）；
+// ③ 「没有画像就按均衡打」已由 POKER_OPP_PROFILE 在推理侧单独控制，不需要全局开关再管一遍。
+// app_meta 里遗留的 'strategy-memory' 值不再被读取（保持原样便于回滚旧版）；写它的 setStrategyMemory 已删除，
+// 免得留下「界面/接口看起来能关、其实没关」的第三条路径。
+export function strategyMemoryEnabled(){return true}
 export const privateRow=()=>db.prepare('SELECT id,version,state,due FROM rooms WHERE archived=0 LIMIT 1').get()
 export const privateKey=id=>'private:'+id
 export const privateParticipants=game=>game.ids.map(id=>id==='hero'?
@@ -281,19 +295,23 @@ export function botFundProfile(id,scope,room=0){
   const summary=db.prepare(`SELECT max(sample) AS samples,min(CASE WHEN sample=0 THEN balance END) AS opening
     FROM robot_fund_points WHERE scope=? AND bot=?`).get(scope,id)
   const balance=db.prepare('SELECT balance FROM robot_fund_points WHERE scope=? AND bot=? ORDER BY sample DESC LIMIT 1').get(scope,id).balance
-  const size=Math.max(1,Math.ceil((summary.samples+1)/120))
+  // 曲线只展示最近 3000 手的走势（积累几万手后全程曲线读不出近期变化）；
+  // 累计盈亏统计不受影响——标题取 points 末点 balance（全历史净值），卡片取 book.net。
+  const WINDOW=3000
+  const from=Math.max(0,(summary.samples??0)-WINDOW+1)
+  const size=Math.max(1,Math.ceil((summary.samples-from+1)/120))
   const points=scope==='lobby'?db.prepare(`SELECT sample AS hand,balance,balance-? AS profit
-    FROM robot_fund_points WHERE scope='lobby' AND bot=? ORDER BY sample`).all(summary.opening,id):db.prepare(`WITH ranked AS (
+    FROM robot_fund_points WHERE scope='lobby' AND bot=? AND sample>=? ORDER BY sample`).all(summary.opening,id,from):db.prepare(`WITH ranked AS (
     SELECT sample AS hand,balance,
-      row_number() OVER (PARTITION BY sample/? ORDER BY balance,sample) AS low,
-      row_number() OVER (PARTITION BY sample/? ORDER BY balance DESC,sample DESC) AS high
-    FROM robot_fund_points WHERE scope=? AND bot=?
-  ) SELECT hand,balance,balance-? AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (0,?) ORDER BY hand`)
-    .all(size,size,scope,id,summary.opening,summary.samples)
+      row_number() OVER (PARTITION BY CAST(sample/? AS INTEGER) ORDER BY balance,sample) AS low,
+      row_number() OVER (PARTITION BY CAST(sample/? AS INTEGER) ORDER BY balance DESC,sample DESC) AS high
+    FROM robot_fund_points WHERE scope=? AND bot=? AND sample>=?
+  ) SELECT hand,balance,balance-? AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (?,?) ORDER BY hand`)
+    .all(size,size,scope,id,from,summary.opening,summary.samples)
   // Both curves store the cumulative total, so the headline balance comes from the
   // bankroll table instead.
   const book=scope==='lobby'?lobbyBotFunds()[id]:botFunds()[id]
-  return {id,series:'net',player:{balance:book?.balance??balance,profit:book?.net??balance-summary.opening},stats:playerStats(scope==='lobby'?'lobby-bot':'private',room,id),points}
+  return {id,series:'net',player:{balance:book?.balance??balance,profit:book?.net??balance-summary.opening},stats:playerStats(scope==='lobby'?'lobby-bot':'private',room,id),points,...(from>0?{windowHands:WINDOW}:{})}
 }
 export function beginLobbyStackPeriod(id,balance){
   db.prepare(`INSERT INTO lobby_bot_stack_points SELECT ?,coalesce(max(period)+1,1),0,?
@@ -460,7 +478,7 @@ export function curve(room,id,p) {
   if(span.first===null) return first.balance===p.balance?[first]:[first,{hand:seed.hand,profit:0,balance:p.balance}]
   const size=Math.max(1,Math.ceil((span.last-span.first+1)/120))
   const points=db.prepare(`WITH samples AS (
-    SELECT hand,balance,profit,(hand-?)/? AS bucket FROM points WHERE room=? AND player=? AND epoch=?
+    SELECT hand,balance,profit,CAST((hand-?)/? AS INTEGER) AS bucket FROM points WHERE room=? AND player=? AND epoch=?
   ), ranked AS (
     SELECT *,row_number() OVER(PARTITION BY bucket ORDER BY profit,hand) AS lo,
     row_number() OVER(PARTITION BY bucket ORDER BY profit DESC,hand DESC) AS hi FROM samples

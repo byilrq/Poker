@@ -672,6 +672,8 @@ async function settings(){
   const c=draft.settings
   $('lobbyTurnSeconds').value=draft.lobbyTurnSeconds
   $('lobbyBotDelay').value=draft.lobbyBotDelay
+  $('lobbyAutoTurn').value=draft.lobbyAutoTurn??1
+  $('lobbyAutoSettle').value=draft.lobbyAutoSettle??3
   $('lobbySeatOpen').checked=draft.lobbySeatOpen!==false
   $('lobbyRuleStatus').textContent=''
   const lobbyReset=draft.lobbyRobotReset
@@ -689,7 +691,7 @@ async function settings(){
   for(const k of ['sb','bb','buyIn','cashoutMultiple','archiveThreshold','model','timeout','provider'])$(k).value=c[k]
   $('chipRuleStatus').textContent=''
   $('cloudPerHand').value=c.cloudPerHand??2
-  $('adaptive').checked=c.adaptive===true
+  // 对手记忆已改为恒开（2026-12-11 删掉「使用对手记忆」勾选框）⇒ 这里不再回填 adaptive
   $('trainingEnabled').checked=c.trainingEnabled===true
   $('trainingStyle').replaceChildren(...Object.entries(draft.botStyleOptions).map(([id,name])=>new Option(name,id)))
   $('trainingStyle').value=c.trainingStyle??'balanced'
@@ -723,7 +725,7 @@ function openLobbyRobotReset(id){
   lobbyResetTarget=id??'all'
   $('lobbyRobotResetMessage').textContent=id
     ?state.profiles[id].name+'的盈亏记录将在本手结算后清零，盈亏曲线重新开始。只重置这一只机器人，它的牌局统计和对手画像都会保留，其他五只不受影响。'
-    :'六只大厅机器人的盈亏记录将清零。大厅牌谱、盈亏曲线、牌局统计和手数将清零，两桌共用的机器人画像也会清空。真人昵称、ID、余额和画像会保留，管理员的共享盈亏曲线与统计也会保留。本手会先结算。'
+    :'六只大厅机器人的盈亏记录将清零，两桌共用的机器人画像也会清空，大厅牌谱清空、大厅手数归零（下一手为第 1 手）。真人玩家的余额、累计盈亏、盈亏曲线、牌局统计和手数都不受影响——要清真人数据请到「玩家数据与状态」删除玩家或删除其他真人玩家。管理员的共享盈亏曲线与统计也会保留。本手会先结算。'
   error(null)
   $('lobbyRobotResetDialog').showModal()
 }
@@ -749,7 +751,8 @@ $('confirmLobbyRobotReset').onclick=async()=>{
 }
 $('form').onsubmit=e=>{
   e.preventDefault()
-  const c={...draft.settings,seats:Number($('count').value),watch:false,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,adaptive:$('adaptive').checked,trainingEnabled:$('trainingEnabled').checked,trainingStyle:$('trainingStyle').value,cloudPerHand:+$('cloudPerHand').value}
+  const c={...draft.settings,seats:Number($('count').value),watch:false,provider:$('provider').value,model:$('model').value.trim()||draft.settings.model,timeout:+$('timeout').value,trainingEnabled:$('trainingEnabled').checked,trainingStyle:$('trainingStyle').value,cloudPerHand:+$('cloudPerHand').value}
+  delete c.adaptive   // 对手记忆恒开，服务端已不再接受该字段（draft.settings 里可能还带着旧值）
   void send({action:'settings',cfgVersion:draft.cfgVersion,settings:c,botStyles:draft.botStyles},()=>{route('home');draw()})
 }
 $('chipRules').onsubmit=async e=>{
@@ -774,14 +777,17 @@ $('lobbyRules').onsubmit=async e=>{
   error(null)
   $('lobbyRuleStatus').textContent=''
   try{
-    const {seconds,botDelay,seatOpen}=await api('lobby-rules',{
-      seconds:Number($('lobbyTurnSeconds').value),botDelay:Number($('lobbyBotDelay').value),seatOpen:$('lobbySeatOpen').checked===true
+    const {seconds,botDelay,autoTurn,autoSettle,seatOpen}=await api('lobby-rules',{
+      seconds:Number($('lobbyTurnSeconds').value),botDelay:Number($('lobbyBotDelay').value),
+      autoTurn:Number($('lobbyAutoTurn').value),autoSettle:Number($('lobbyAutoSettle').value),seatOpen:$('lobbySeatOpen').checked===true
     })
     if(epoch!==viewEpoch)return
     state.lobbyTurnSeconds=seconds
     state.lobbyBotDelay=botDelay
+    state.lobbyAutoTurn=autoTurn
+    state.lobbyAutoSettle=autoSettle
     state.lobbySeatOpen=seatOpen
-    if(draft){draft.lobbyTurnSeconds=seconds;draft.lobbyBotDelay=botDelay;draft.lobbySeatOpen=seatOpen}
+    if(draft){draft.lobbyTurnSeconds=seconds;draft.lobbyBotDelay=botDelay;draft.lobbyAutoTurn=autoTurn;draft.lobbyAutoSettle=autoSettle;draft.lobbySeatOpen=seatOpen}
     $('lobbyRuleStatus').textContent='已保存 · 时限与间隔从下一次行动生效 · '+(seatOpen?'大厅已开放上桌':'大厅已暂停上桌')
   }catch(e){if(epoch===viewEpoch)error(e)}finally{control.disabled=false}
 }
@@ -792,7 +798,7 @@ function chart(){
   ctx.clearRect(0,0,w,h)
   // All curves show cumulative P&L; a zero line appears when a subject goes negative.
   const signed=v=>(v>=0?'+':'')+fmt(v)
-  $('chartTitle').textContent='累计盈亏曲线'
+  $('chartTitle').textContent='累计盈亏曲线'+(profile.windowHands?`（最近 ${profile.windowHands} 手）`:'')
   if(!points.length){$('chartCaption').textContent='等待积累盈亏';return}
   let min=Infinity,max=-Infinity
   for(const point of points){min=Math.min(min,point.balance);max=Math.max(max,point.balance)}
@@ -807,7 +813,10 @@ function chart(){
   }
   ctx.strokeStyle='#eac77d';ctx.lineWidth=4;ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(x(p),y(p)):ctx.moveTo(x(p),y(p)));ctx.stroke()
   const last=points.at(-1);ctx.fillStyle='#eac77d';ctx.beginPath();ctx.arc(x(last),y(last),5,0,Math.PI*2);ctx.fill()
-  $('chartCaption').textContent='累计盈亏 '+signed(last.balance)+(points[0].balance?' · 起点 '+signed(points[0].balance):'')
+  // 窗口模式下「累计盈亏」仍是全历史净值（末点 balance=net），另给窗口内变化量。
+  $('chartCaption').textContent='累计盈亏 '+signed(last.balance)+(profile.windowHands
+    ?(points.length>1?' · 近'+profile.windowHands+'手 '+signed(last.balance-points[0].balance):'')
+    :(points[0].balance?' · 起点 '+signed(points[0].balance):''))
 }
 async function loadLibrary(append=false) {
   const request=++libraryRequest

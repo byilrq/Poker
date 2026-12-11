@@ -1,6 +1,6 @@
 import { profiles, deal, bots } from './poker.mjs'
 import { handStrategies, strategyEngine } from './bot-strategies.mjs'
-import { capital, journal, chipRules, cashoutReached, buyInChanged, RESET_FUNDS, reserveBots, privateKey, PRIVATE_PLAYER_ID, privateParticipants, setBotFunds, resetBotFunds, syncFunds, botStyles, setBotStyles, opponentMemory, strategyMemoryEnabled, setStrategyMemory } from './storage.mjs'
+import { capital, journal, chipRules, cashoutReached, buyInChanged, RESET_FUNDS, reserveBots, privateKey, PRIVATE_PLAYER_ID, privateParticipants, setBotFunds, resetBotFunds, syncFunds, botStyles, setBotStyles, opponentMemory, strategyMemoryEnabled } from './storage.mjs'
 import { botStylePresets } from './strategies/profiles.mjs'
 
 export const buyin=()=>chipRules().buyIn
@@ -63,7 +63,7 @@ export function config(room,s,req) {
   const c=validate(req.settings)
   if(req.botStyles!==undefined)setBotStyles(req.botStyles)
   if(req.strategyEngine!==undefined&&req.strategyEngine!==strategyEngine)throw Error('本地策略无效')
-  if(req.settings.adaptive!==undefined)setStrategyMemory(req.settings.adaptive)
+  // 对手记忆恒开：`settings.adaptive` 不再被接受也不报错（旧客户端缓存里可能还带着这个字段）
   syncFunds(s)
   const funds=Object.entries(req.funds||{})
   for(const [id,value] of funds) {

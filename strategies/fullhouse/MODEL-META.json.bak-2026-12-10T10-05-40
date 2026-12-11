@@ -1,0 +1,31 @@
+{
+ "weights": "weights.bin",
+ "bytes": 588180,
+ "sha256": "fca16e755be8be3b5e1fa237ad2438fd4df0917c2f605a0e47932e5f56a8e9b9",
+ "inputDim": 51,
+ "source": "移植 Advit Arora 的 Fullhouse deep_cfr_model.npz（未在本项目环境重训）",
+ "opponentFeatures": {
+  "trainedInto": false,
+  "encodeInputDim": 59,
+  "start": 51,
+  "names": [
+   "opp_vpip_dev",
+   "opp_fold_dev",
+   "opp_confidence",
+   "opp_fold_max_dev",
+   "opp_vpip_spread",
+   "opp_known_ratio",
+   "opp_raises_handed",
+   "opp_to_act_behind"
+  ],
+  "note": "encode 已输出 59 维；本权重输入维 51，model.mjs 按文件尺寸反解并只取前 51 维 ⇒ 与扩特征之前行为逐字节相同（train/test-oppfeat.mjs G1/G2 + 基线快照已验）。C-M4/C-M5 导出 inputDim=59 的权重后自动吃满。"
+ },
+ "sizeFormulaBytes": "(133221 + 768 + 256*inputDim) * 4   // 133221 = 输入层之后所有张量的 float 数，见 model.mjs AFTER_INPUT",
+ "training": {
+  "iterations": null,
+  "opponentPool": null,
+  "date": "2026-12-06（原样移植）"
+ },
+ "recorded": "2026-12-08 C-M3（对手特征 51→59，权重未换）",
+ "rollback": "本文件与 weights.bin 同批备份/回滚；线上旧权重 md5 见 BLUEPRINT-TRACKING.md"
+}

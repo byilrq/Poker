@@ -133,6 +133,9 @@ export function settleLobbyPlayer(id,delta){
   if(net===undefined)return
   addPoint(id,net)
 }
+// 清空**所有**真人（除管理员 #0001）的手数/补码/累计盈亏/曲线点/大厅统计。
+// ⚠️ 2026-12-11 起**没有任何调用点**：大厅机器人重置不再动真人数据，真人只能靠删除玩家清除。
+// 保留此函数只为「以后真要做一键清空全部真人历史」的管理按钮，别顺手接回重置流程。
 export function resetLobbyPlayerHistory(){
   db.prepare('DELETE FROM lobby_points WHERE player<>?').run(PRIVATE_PLAYER_ID)
   db.prepare('INSERT INTO lobby_points SELECT id,0,0 FROM lobby_players WHERE id<>?').run(PRIVATE_PLAYER_ID)
@@ -147,16 +150,19 @@ export function lobbyPlayerProfile(id){
   const row=lobbyPlayer(id)
   if(!row)throw Error('玩家不存在')
   const samples=db.prepare('SELECT max(sample) AS last FROM lobby_points WHERE player=?').get(id).last
-  const bucket=Math.max(1,Math.ceil((samples+1)/120))
+  // 曲线只展示最近 3000 手走势（分桶仍按窗口做 min/max）；player.profit 仍是全历史累计。
+  const WINDOW=3000
+  const from=Math.max(0,(samples??0)-WINDOW+1)
+  const bucket=Math.max(1,Math.ceil((samples-from+1)/120))
   const points=db.prepare(`WITH ranked AS (
-    SELECT sample AS hand,balance,row_number() OVER (PARTITION BY sample/? ORDER BY balance,sample) AS low,
-      row_number() OVER (PARTITION BY sample/? ORDER BY balance DESC,sample DESC) AS high
-    FROM lobby_points WHERE player=?
-  ) SELECT hand,balance,balance AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (0,?) ORDER BY hand`)
-    .all(bucket,bucket,id,samples)
+    SELECT sample AS hand,balance,row_number() OVER (PARTITION BY CAST(sample/? AS INTEGER) ORDER BY balance,sample) AS low,
+      row_number() OVER (PARTITION BY CAST(sample/? AS INTEGER) ORDER BY balance DESC,sample DESC) AS high
+    FROM lobby_points WHERE player=? AND sample>=?
+  ) SELECT hand,balance,balance AS profit FROM ranked WHERE low=1 OR high=1 OR hand IN (?,?) ORDER BY hand`)
+    .all(bucket,bucket,id,from,from,samples)
   return {id,nickname:row.nickname,tag:playerTag(id),series:'net',
     player:{balance:row.balance,profit:row.net??0,hands:row.hands,refills:row.refills},
-    stats:playerStats('lobby-human',0,id),points}
+    stats:playerStats('lobby-human',0,id),points,...(from>0?{windowHands:WINDOW}:{})}
 }
 export function resetLobbyOwner(){
   db.prepare('UPDATE lobby_players SET balance=?,hands=0,refills=0,net=0 WHERE id=?').run(RESET_FUNDS,PRIVATE_PLAYER_ID)

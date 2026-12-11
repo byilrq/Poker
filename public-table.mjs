@@ -1,9 +1,9 @@
 import { randomInt } from 'node:crypto'
-import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbySeatOpen, lobbyBotFunds, settleLobbyBots, resetLobbyBotFunds, resetLobbyBotBalance, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
+import { db, atomic, defaults, digest, BUY_IN, chipRules, cashoutReached, buyInChanged, PRIVATE_PLAYER_ID, opponentMemory, lobbyTurnSeconds, lobbyBotDelay, lobbyAutoTurn, lobbyAutoSettle, lobbySeatOpen, lobbyBotFunds, settleLobbyBots, resetLobbyBotFunds, resetLobbyBotBalance, beginLobbyStackPeriod, recordLobbyStack, recordStats, playerStats, botStyles, strategyMemoryEnabled } from './storage.mjs'
 import { deal, legal, valid, play, visible, profiles, bots } from './poker.mjs'
 import { timedLocalMove, handStrategies, strategyEngine } from './bot-strategies.mjs'
 import { archiveWorthy } from './poker-stats.mjs'
-import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer, resetLobbyPlayerHistory, deleteLobbyPlayer } from './lobby-players.mjs'
+import { claimLobbyPlayer, lobbyNickname, firstLobbyBrowser, lobbyDevice, lobbyPlayer, migrateLobbyPlayer, playerTag, settleLobbyPlayer, deleteLobbyPlayer } from './lobby-players.mjs'
 
 // One durable public table, independent of private rooms. No spectator rows.
 const BASE=['bear','owl','eagle','turtle','fox','tiger']
@@ -46,7 +46,9 @@ function applyRobotReset(s,now=Date.now()){
   s.due=now+(g?settlementDelay(g):0)
   resetLobbyBotFunds()
   opponentMemory.resetRobots(botStyles())
-  resetLobbyPlayerHistory()
+  // 2026-12-11：重置大厅机器人**不再清真人数据**（原来这里调 resetLobbyPlayerHistory()，
+  // 会把每个真人的 hands/refills/net、盈亏曲线点和 lobby-human 统计一起抹掉，而弹窗文案承诺的是「保留」）。
+  // 真人数据只能由「删除玩家」(deleteLobbyPlayer) / 「删除其他真人玩家」(clearPublicPlayers) 清除。
   db.exec('DELETE FROM public_replays; DELETE FROM public_hand_logs')
   s.robotHands=0
   delete s.robotShufflePending
@@ -187,7 +189,7 @@ function keepingSeat(s,i){
 }
 function humanWait(s){return Boolean((s.game?.result||s.carryAfterReset)&&s.active.some((_,i)=>keepingSeat(s,i)))}
 function settlementDelay(game){
-  if(!game.ids.some(human))return 3_000
+  if(!game.ids.some(human))return Math.round(lobbyAutoSettle()*1000)
   return game.result.showdown?6_000:2_000
 }
 function nextDue(s,now){
@@ -197,7 +199,7 @@ function nextDue(s,now){
   if(g.result)return now+settlementDelay(g)
   if(human(g.ids[g.turn]))return now+lobbyTurnSeconds()*1000
   const hasHuman=s.active.some(player=>player&&!player.released)
-  return now+(hasHuman?Math.round(lobbyBotDelay()*1000):1_000)
+  return now+(hasHuman?Math.round(lobbyBotDelay()*1000):Math.round(lobbyAutoTurn()*1000))
 }
 // Seating and ranking follow the cumulative won/lost total, not the balance: a robot
 // that busted is topped back up to RESET_FUNDS, so its balance no longer shows who lost.
@@ -324,6 +326,7 @@ function snapshot(row,key,browser){
   const replayAvailable=Boolean(s.game?.result&&gameSession(s)===(s.session??0))
   const replayId=replayAvailable?db.prepare('SELECT id FROM public_replays WHERE session=? AND hand=?').get(gameSession(s),s.game.hand)?.id:null
   const game=visible(s.game,observer,true)
+  if(game&&observer<0)game.hole=s.game.hole.map(cards=>[...cards])
   if(game)delete game.tendencies
   const nextRobotDealer=game?.result&&robotSeats&&resetRobotDealer(s)&&
     !s.owners.some(owner=>owner&&now-owner.seen<lease)?robotSeats[0]:null

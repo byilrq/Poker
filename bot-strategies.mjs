@@ -36,7 +36,7 @@ export function decisionTendencies(view,id) {
 function localDecision(view,preset,tendencies,random,deadline,context){
   if(preset.engine==='fullhouse'&&view.ids.length===6&&performance.now()<deadline){
     const report={engine:'fullhouse'}
-    const move=fullhouseMove(view,random,report)
+    const move=fullhouseMove(view,random,report,tendencies)
     return {move,style:preset.style,report}
   }
   let report

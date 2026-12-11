@@ -1,6 +1,34 @@
-// Port of Advit Arora's 51-feature encoding. See LICENSE and README.md.
+// Port of Advit Arora's 51-feature encoding, plus our own opponent features (C-M3).
+// See LICENSE and README.md.
 import { cardId, categoryUnit, evaluateFast } from '../hand-rank.mjs'
 import { equity } from './model.mjs'
+
+// —— 对手特征段（f[51..58]，特征 51→59）——
+// 训练与推理共用 encode()：train/cfr-target 与线上 fullhouseMove 都只能经这里拿特征，
+// 所以「线上怎么用画像」与「训练时喂进去什么」不可能漂移。三条硬约定：
+//   1. 只在 f[51] 之后追加，f[0..50] 的语义与数值一律不动
+//      （旧的 51 维 weights.bin 照样能跑，model.mjs 会按文件尺寸反解输入维并忽略尾部）
+//   2. 画像类维度**以场上常态为中心、再乘置信度**：0 = 没有信息 = 按均衡打，
+//      网络因此学到「没画像时别乱剥削」，而不是把「未知」误读成「很松/很怂」
+//   3. 实时类维度只读 view（events/fold/stacks），线上与训练同值
+export const INPUT_DIM = 59
+export const OPP_START = 51
+// 供 MODEL-META / README / Python 侧对照的名字与语义（顺序即维度顺序）
+export const OPP_FEATURES = [
+  'opp_vpip_dev',     // 51 置信度加权：对手群整体松紧偏差（正=偏松/跟注站多）
+  'opp_fold_dev',     // 52 置信度加权：面对加注的弃牌偏差（正=易弃牌，剥削价值高）
+  'opp_confidence',   // 53 min(1, Σfaced/60)：画像可信度，0 ⇒ 51/52/54/55 自动归零
+  'opp_fold_max_dev', // 54 置信度加权：桌上最「易弃」目标的弃牌偏差（点对点施压）
+  'opp_vpip_spread',  // 55 置信度加权：对手 vpip 极差（异质性：有鱼也有鲨鱼）
+  'opp_known_ratio',  // 56 未弃牌对手里有画像的比例
+  'opp_raises_handed',// 57 本手对手已加注次数 /2（跨街，含翻前 3bet 链）
+  'opp_to_act_behind',// 58 本街在 hero 之后、仍未行动的活对手数 /4（被再加注风险）
+]
+
+// 消融开关：POKER_OPP_PROFILE=off ⇒ 画像 6 维（f[51..56]）强制归零，只留实时 2 维。
+// 为什么需要它：train-l3.py --zero-profile 会训一版「训练时画像维全 0」的对照组权重，
+// 推理时若照常喂真画像，等于拿没见过的输入去打分 ⇒ 消融结论无意义。默认不设 = 行为逐字节不变。
+const PROFILE_OFF = process.env.POKER_OPP_PROFILE === 'off'
 
 const windows=Array.from({length:9},(_,i)=>Array.from({length:5},(_,j)=>i+j))
 windows.push([12,0,1,2,3])
@@ -55,12 +83,88 @@ function streetAggression(view){
   return {count,last,fullRaise}
 }
 
+// —— 对手画像聚合（原 index.mjs 的 liveTendency 整体搬来，聚合权重一字未改）——
+// 剥削层与网络特征因此共用同一份统计，杜绝「两边算法不同」这种最阴的漂移。
+const VPIP_CENTER = 0.30, FOLD_CENTER = 0.55, CONF_FACE = 60
+// NaN 走不到任何一侧比较，会原样穿进网络并把整次前向污染成 NaN，
+// 而 model.strategy() 遇到 NaN 概率会**静默退化成均匀随机打法**（不报错）。所以这里兜底成中性值 0。
+const clamp = (x, lo, hi) => Number.isFinite(x) ? (x < lo ? lo : x > hi ? hi : x) : 0
+
+// 隐含前提：**只在 6 人桌使用**（f[21..26] 座位 onehot、f[31..35] 对手筹码、f[45] 的 /6 都按 6 座写死）。
+// 调用方已挡：bot-strategies 只在 `view.ids.length===6` 时走 fullhouse，train/env 不等 6 直接抛错。
+// 这里刻意不再加 throw——决策链路上多一处异常不如让调用方回退到 weighted 预设。
+
+// 与 bot-strategies.mjs 的 decisionTendencies() 同一条开关：该 bot 关掉 useMemory 就同样不给它画像。
+// （features.mjs 不能反过来 import bot-strategies，会与 index.mjs 成环，故此处镜像同一规则。）
+function viewTendencies(view) {
+  const id = view.ids[view.turn]
+  return view.strategies?.[id]?.useMemory === false ? undefined : view.tendencies
+}
+
+function tendencyStats(view, tendencies) {
+  if (!tendencies) return null
+  let fNum = 0, fDen = 0, vNum = 0, vHands = 0, profiled = 0, live = 0
+  let vpipMax = 0, vpipMin = 1, foldMax = 0
+  view.ids.forEach((id, seat) => {
+    if (seat === view.turn || view.fold[seat] || view.stacks[seat] <= 0) return
+    live++
+    const t = tendencies[id]
+    // 脏数据（缺字段/NaN）整条跳过：否则会算出 foldMax=0 这种「某人从不弃牌」的假信号，
+    // 或把 NaN 带进特征——而 NaN 进网络后 strategy() 会静默退化成均匀随机打法。
+    if (!t || !Number.isFinite(t.hands) || !Number.isFinite(t.vpip)) return
+    if (t.opportunities && !(Number.isFinite(t.opportunities) && Number.isFinite(t.foldToRaise))) return
+    profiled++
+    vNum += t.vpip * t.hands; vHands += t.hands
+    if (t.vpip > vpipMax) vpipMax = t.vpip
+    if (t.vpip < vpipMin) vpipMin = t.vpip
+    if (t.opportunities) {
+      fNum += t.foldToRaise * t.opportunities; fDen += t.opportunities
+      if (t.foldToRaise > foldMax) foldMax = t.foldToRaise
+    }
+  })
+  return {
+    // ready 保持搬来之前的判空条件（hands 与 faced 都要有样本），剥削层行为因此逐字节不变
+    ready: vHands > 0 && fDen > 0,
+    vpip: vHands ? vNum / vHands : 0,
+    foldToRaise: fDen ? fNum / fDen : 0,
+    confidence: Math.min(1, fDen / CONF_FACE),
+    foldToRaiseMax: foldMax,
+    vpipSpread: profiled > 1 ? vpipMax - vpipMin : 0,
+    profiled, live,
+  }
+}
+
+// 剥削层入口：沿用旧 liveTendency 的语义——样本不足返回 null（原样输出策略概率）
+export function aggregateTendency(view, tendencies) {
+  const stats = tendencyStats(view, tendencies)
+  return stats && stats.ready ? stats : null
+}
+
+// 本手的实时施压情况（只用 view，不依赖任何跨手记忆）
+function pressureFeatures(view) {
+  const { turn, street, events, ids, fold, stacks } = view
+  let raises = 0
+  const acted = new Set()
+  for (const e of events) {
+    if (e.source === 'blind' || e.source === 'pot') continue
+    if (e.seat !== turn && e.action === 'raise') raises++   // 跨街累计：翻前被 3bet 也算压力
+    if (e.street === street) acted.add(e.seat)
+  }
+  let behind = 0
+  for (let step = 1; step < ids.length; step++) {
+    const seat = (turn + step) % ids.length
+    // 只数「还在手、且本街还没行动」的座位：已弃牌与已 all-in 的死座位不可能再加注，绝不能算进来
+    if (!fold[seat] && stacks[seat] > 0 && !acted.has(seat)) behind++
+  }
+  return [Math.min(1, raises / 2), Math.min(1, behind / 4)]
+}
+
 export function encode(view){
   const {turn,street,button,ids,pot,bb,stacks,fold,bets,contrib,price,legal}=view
   const [a,b]=view.hole[turn].map(cardId)
   const board=view.board.map(cardId)
   const high=Math.max(rank(a),rank(b)), low=Math.min(rank(a),rank(b)), suited=suit(a)===suit(b)
-  const f=new Float32Array(51)
+  const f=new Float32Array(INPUT_DIM)
   f[0]=high===low?equity.paired[high]:(suited?equity.suited:equity.offsuit)[high*13+low]
   if(board.length){
     f[1]=eval7Strength(board,a,b)
@@ -113,5 +217,24 @@ export function encode(view){
     canRaise&&potAfterCall>=fullRaise&&betRoom>potAfterCall,
     canRaise&&effective/potFloor<4]
   f.set(mask.map(Number),46)
+
+  // —— 对手特征段 f[51..58]（语义见文件头 OPP_FEATURES）——
+  // 门槛与剥削层完全一致：aggregateTendency 只认 ready 的统计，这里也只喂 ready 的统计，
+  // 否则会出现「剥削层判断没画像、网络却被喂进一桌极紧/极松」的口径分叉。
+  const rawStats=tendencyStats(view,viewTendencies(view))
+  const stats=rawStats&&rawStats.ready?rawStats:null
+  const conf=stats?stats.confidence:0
+  // 画像类：先减场上常态、再乘置信度 ⇒ 没画像/样本不足时严格为 0（=按均衡打）
+  f[51]=stats?clamp(conf*(stats.vpip-VPIP_CENTER)*2.5,-1,1):0
+  f[52]=stats?clamp(conf*(stats.foldToRaise-FOLD_CENTER)*2,-1,1):0
+  f[53]=conf
+  f[54]=stats?clamp(conf*(stats.foldToRaiseMax-FOLD_CENTER)*2,-1,1):0
+  f[55]=stats?clamp(conf*stats.vpipSpread,0,1):0
+  f[56]=stats&&stats.live?stats.profiled/stats.live:0
+  if(PROFILE_OFF)f[51]=f[52]=f[53]=f[54]=f[55]=f[56]=0     // 消融对照组（与 train-l3.py --zero-profile 同口径）
+  // 实时类：与画像无关，任何一手都能算，训练/线上同值
+  const [raises,behind]=pressureFeatures(view)
+  f[57]=raises
+  f[58]=behind
   return {features:f,mask,effective,owed,potAfterCall}
 }

@@ -38,7 +38,7 @@
 <section id="preferences" hidden><div class="title"><h2>设置</h2><button class="back">返回牌桌</button></div>
 <fieldset><legend>玩家数据与状态</legend><div class="room-heading"><b id="lobbyPlayerCount"></b><button id="reloadLobbyPlayers" type="button">刷新</button></div><div id="lobbyPlayerAdmin"></div><button id="deleteAllLobbyPlayers" type="button" class="danger" disabled>删除其他真人玩家</button><small id="lobbyPlayerCleanup" role="status"></small></fieldset>
 <fieldset><legend>大厅桌设置</legend><div id="lobbyBotFunds"></div><button id="resetLobbyRobots" type="button" class="danger">重置大厅全部机器人</button><small id="lobbyRobotResetStatus" role="status"></small></fieldset>
-<form id="lobbyRules"><fieldset><legend>大厅规则</legend><label>玩家出牌时限（秒）<input id="lobbyTurnSeconds" type="number" min="1" max="600" step="1" value="20" required></label><label>机器人动作间隔（有人时，秒）<input id="lobbyBotDelay" type="number" min="0" max="60" step="any" value="2" required></label><label class="setting-toggle"><input id="lobbySeatOpen" type="checkbox">允许玩家上桌（关闭后大厅「上桌」按钮不可用）</label><button id="saveLobbyRules" type="submit">保存大厅规则</button><small id="lobbyRuleStatus" role="status"></small></fieldset></form>
+<form id="lobbyRules"><fieldset><legend>大厅规则</legend><label>玩家出牌时限（秒）<input id="lobbyTurnSeconds" type="number" min="1" max="600" step="1" value="20" required></label><label>机器人动作间隔（有人时，秒）<input id="lobbyBotDelay" type="number" min="0" max="60" step="any" value="2" required></label><label>自动对战操作间隔（无人时，秒）<input id="lobbyAutoTurn" type="number" min="0" max="60" step="any" value="1" required></label><label>自动对战结算间隔（秒）<input id="lobbyAutoSettle" type="number" min="0" max="60" step="any" value="3" required></label><label class="setting-toggle"><input id="lobbySeatOpen" type="checkbox">允许玩家上桌（关闭后大厅「上桌」按钮不可用）</label><button id="saveLobbyRules" type="submit">保存大厅规则</button><small id="lobbyRuleStatus" role="status"></small></fieldset></form>
 <form id="chipRules"><fieldset><legend>公共筹码设置 · 大厅与私人桌共用</legend>
 <div class="twocol"><label>小盲<input id="sb" type="number" min="1" max="10000" step="1" required></label><label>大盲<input id="bb" type="number" min="2" max="100000" step="1" required></label></div>
 <div class="twocol"><label>统一买入（上桌筹码）<input id="buyIn" type="number" min="2" max="1000000" step="1" required></label><label>落袋为安倍数<input id="cashoutMultiple" type="number" min="1" max="1000" step="1" required></label></div>
@@ -70,7 +70,7 @@
 <fieldset><legend>对手记忆画像</legend><div id="opponentProfiles"></div><details><summary>Metacap 运行统计（最近 7 天）</summary><div id="metacapUsage"></div></details></fieldset>
 <fieldset><legend>机器人策略</legend>
 <div id="botStyles"></div><small>注1：两桌共用牌风策略，下一手起生效。更换牌风会为该机器人建立新画像。</small><small>注2：Deep CFR 仅适用于六人桌策略，其他人数按加权均衡牌风出牌。</small>
-<label class="setting-toggle"><input id="adaptive" type="checkbox" aria-describedby="memoryStatus">使用对手记忆（大厅与私人桌共用）</label><small id="memoryStatus">加权范围＋混合策略（本地）和Metacap策略开启后使用，Deep CFR 为固定模型不适用。</small></fieldset>
+</fieldset>
 <button class="primary wide" type="submit">保存设置</button><small>牌桌设置从下一手生效。</small>
 </form>
 
